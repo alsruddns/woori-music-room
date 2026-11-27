@@ -48,11 +48,14 @@
         <div class="record-summary" id="recordSummary" aria-live="polite">반주와 목소리를 한 파일로 저장합니다.</div>
       </section>
       <section class="card"><p class="label">입력 마이크</p><div class="row"><select id="micSelect" aria-label="마이크 선택"><option value="">마이크 선택</option></select><button id="connect" class="primary">연결</button></div><div class="permission" id="permission">연결을 눌러 마이크 권한을 허용하세요.</div>
-        <p class="label" style="margin-top:14px">마이크 모니터 출력</p><select id="outputSelect" style="width:100%" aria-label="마이크 모니터 출력"><option value="">Windows 기본 출력</option></select><label class="check"><input id="monitor" type="checkbox" checked><span>내 목소리를 헤드폰으로 듣기</span></label><p class="hint">Windows 기본 출력을 Scarlett Solo로 설정하면 반주와 내 목소리가 함께 들립니다. Scarlett의 Direct Monitor는 꺼 주세요.</p></section>
+        <label class="hint" for="micLevel">마이크 입력 신호</label><meter id="micLevel" min="0" max="1" value="0" style="display:block;width:100%"></meter>
+        <p class="label" style="margin-top:14px">내 목소리 출력</p><select id="outputSelect" style="width:100%" aria-label="내 목소리 출력"><option value="">Windows 기본 출력</option></select><label class="check"><input id="monitor" type="checkbox" checked><span>내 목소리를 헤드폰으로 듣기</span></label>
+        <p class="hint">① Windows 작업표시줄의 스피커 메뉴에서 Scarlett Solo를 선택하세요.<br>② 앱의 이 메뉴는 ‘Windows 기본 출력’으로 두세요. Scarlett의 Direct Monitor는 꺼 주세요.</p></section>
       <section class="card"><p class="label">보컬 조절</p>
-        <div class="control"><div class="control-head"><span>마이크 음량</span><output id="gainValue">100%</output></div><input id="gain" type="range" min="0" max="2" step="0.01" value="1"></div>
-        <div class="control"><div class="control-head"><span>에코</span><output id="echoValue">25%</output></div><input id="echo" type="range" min="0" max="0.7" step="0.01" value="0.175"></div>
-        <div class="control"><div class="control-head"><span>리버브</span><output id="reverbValue">20%</output></div><input id="reverb" type="range" min="0" max="0.6" step="0.01" value="0.12"></div>
+        <div class="control"><div class="control-head"><label for="gain">마이크 음량</label><output id="gainValue" for="gain">100%</output></div><input id="gain" type="range" min="0" max="200" step="1" value="100"></div>
+        <div class="control"><div class="control-head"><label for="echo">에코</label><output id="echoValue" for="echo">25%</output></div><input id="echo" type="range" min="0" max="200" step="1" value="25"></div>
+        <div class="control"><div class="control-head"><label for="reverb">리버브</label><output id="reverbValue" for="reverb">20%</output></div><input id="reverb" type="range" min="0" max="100" step="1" value="20"></div>
+        <p class="hint">마이크 음량은 목소리 원음에만 적용됩니다. 에코와 리버브는 각각 조절합니다.</p>
         <div class="state"><span class="dot" id="dot"></span><span id="stateText">마이크 연결 대기</span></div>
       </section>
     </aside>
@@ -93,6 +96,7 @@
   (async()=>{await updateLibrary(await window.woori.getLibrary());setTimeout(layout,120);})();
 })();
 </script>
+<script src="/vocal-effects.js"></script>
 <script src="/audio.js"></script>
 <script src="/recording-panel.js"></script>
 </body>

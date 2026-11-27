@@ -1,40 +1,38 @@
 (() => {
   const $ = id => document.getElementById(id);
-  let context, stream, source, inputGain, vocalBus, monitorGain, echoWet, reverbWet, modulePromise;
+  const { createGraph, softPeak, connectRecordingMix, isLoopback } = window.karaokeVocal;
+  const controls = ['gain', 'echo', 'reverb'];
+  let context, stream, source, vocal, monitorGain, modulePromise, meterTimer;
 
   function buildGraph() {
     if (context) return;
     context = new AudioContext({ latencyHint: 'interactive' });
-    inputGain = context.createGain();
-    vocalBus = context.createGain();
+    vocal = createGraph(context);
     monitorGain = context.createGain();
-    const delay = context.createDelay(1);
-    const feedback = context.createGain();
-    echoWet = context.createGain();
-    const convolver = context.createConvolver();
-    reverbWet = context.createGain();
-
-    delay.delayTime.value = 0.27;
-    feedback.gain.value = 0.27;
-    delay.connect(feedback).connect(delay);
-    const length = Math.floor(context.sampleRate * 1.55);
-    const impulse = context.createBuffer(2, length, context.sampleRate);
-    for (let channel = 0; channel < impulse.numberOfChannels; channel++) {
-      const samples = impulse.getChannelData(channel);
-      for (let i = 0; i < length; i++) {
-        samples[i] = (Math.random() * 2 - 1) * (1 - i / length) ** 2.9;
-      }
-    }
-    convolver.buffer = impulse;
-    inputGain.connect(vocalBus);
-    inputGain.connect(delay).connect(echoWet).connect(vocalBus);
-    inputGain.connect(convolver).connect(reverbWet).connect(vocalBus);
-    vocalBus.connect(monitorGain).connect(context.destination);
-
-    inputGain.gain.value = Number($('gain').value);
-    echoWet.gain.value = Number($('echo').value);
-    reverbWet.gain.value = Number($('reverb').value);
+    vocal.output.connect(softPeak(context, 0.92)).connect(monitorGain).connect(context.destination);
+    for (const name of controls) vocal.set(name, $(name).value, false);
     monitorGain.gain.value = $('monitor').checked ? 1 : 0;
+  }
+
+  function stopMeter() {
+    clearInterval(meterTimer);
+    $('micLevel').value = 0;
+  }
+
+  function startMeter() {
+    stopMeter();
+    const samples = new Float32Array(vocal.meter.fftSize);
+    meterTimer = setInterval(() => {
+      vocal.meter.getFloatTimeDomainData(samples);
+      const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
+      $('micLevel').value = Math.min(1, Math.max(0, 1 + Math.log10(rms || 1e-6) / 3));
+    }, 80);
+  }
+
+  function preferredMic(devices) {
+    return devices.find(device => device.kind === 'audioinput'
+      && !['default', 'communications', ''].includes(device.deviceId)
+      && /scarlett|focusrite/i.test(device.label) && !isLoopback(device.label));
   }
 
   async function refreshDevices() {
@@ -43,43 +41,63 @@
       const list = $(id);
       const selected = list.value;
       list.replaceChildren(new Option(defaultLabel, ''));
-      for (const device of devices.filter(({ kind }) => kind === type)) {
+      for (const device of devices.filter(({ kind, label }) => kind === type && (type !== 'audioinput' || !isLoopback(label)))) {
         list.add(new Option(device.label || `${label} ${list.length}`, device.deviceId));
       }
       if ([...list.options].some(option => option.value === selected)) list.value = selected;
     }
-    fill('micSelect', 'audioinput', '마이크 선택', '마이크');
+    fill('micSelect', 'audioinput', '자동 선택 · Scarlett 우선', '마이크');
     fill('outputSelect', 'audiooutput', 'Windows 기본 출력', '출력');
   }
 
   async function connect() {
+    if ($('connect').disabled) return false;
     $('connect').disabled = true;
+    let selected;
     try {
       buildGraph();
       await context.resume();
-      const id = $('micSelect').value;
-      const selected = await navigator.mediaDevices.getUserMedia({
+      const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+      const id = $('micSelect').value || preferredMic(devices)?.deviceId;
+      const getInput = deviceId => navigator.mediaDevices.getUserMedia({
         audio: {
-          deviceId: id ? { exact: id } : undefined,
+          deviceId: deviceId ? { exact: deviceId } : undefined,
           echoCancellation: false, noiseSuppression: false, autoGainControl: false,
         },
       });
+      selected = await getInput(id);
+      if (!id) {
+        const inputs = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const focusrite = preferredMic(inputs);
+        if (focusrite && selected.getAudioTracks()[0]?.getSettings().deviceId !== focusrite.deviceId) {
+          selected.getTracks().forEach(track => track.stop());
+          selected = await getInput(focusrite.deviceId);
+        }
+      }
+      const track = selected.getAudioTracks()[0];
+      if (!track || isLoopback(track.label)) {
+        $('permission').textContent = '반주가 다시 들어오는 입력입니다. 실제 마이크(Analogue 1 + 2)를 선택해 주세요.';
+        return false;
+      }
+      const connected = selected;
       source?.disconnect();
       stream?.getTracks().forEach(track => track.stop());
-      stream = selected;
-      const track = stream.getAudioTracks()[0];
+      stream = connected;
+      selected = null;
       track.addEventListener('ended', () => {
-        if (stream !== selected) return;
+        if (stream !== connected) return;
+        stopMeter();
         $('permission').textContent = '마이크 연결이 끊겼습니다.';
         $('stateText').textContent = '마이크 연결 대기';
         $('dot').classList.remove('on');
         document.dispatchEvent(new Event('mic-lost'));
       }, { once: true });
       source = context.createMediaStreamSource(stream);
-      source.connect(inputGain);
+      source.connect(vocal.input);
+      startMeter();
       await refreshDevices().catch(() => {});
       $('connect').textContent = '다시 연결';
-      $('permission').textContent = '마이크 연결됨';
+      $('permission').textContent = track.label ? `입력 · ${track.label}` : '마이크 연결됨';
       $('stateText').textContent = '마이크 효과 준비됨';
       $('dot').classList.add('on');
       document.dispatchEvent(new Event('mic-ready'));
@@ -89,6 +107,7 @@
         ? 'Windows에서 마이크 접근을 허용해 주세요.' : '마이크 연결에 실패했습니다.';
       return false;
     } finally {
+      selected?.getTracks().forEach(track => track.stop());
       $('connect').disabled = false;
     }
   }
@@ -108,28 +127,16 @@
     const backing = new AudioWorkletNode(context, 'chrome-backing', {
       numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
     });
-    const backingGain = context.createGain();
-    backingGain.gain.value = 0.68;
-    const vocalDelay = context.createDelay(0.3);
-    vocalDelay.delayTime.value = 0.06;
-    const vocalGain = context.createGain();
-    vocalGain.gain.value = 0.82;
-    const limiter = context.createDynamicsCompressor();
-    limiter.threshold.value = -6;
-    limiter.knee.value = 6;
-    limiter.ratio.value = 12;
     const output = context.createMediaStreamDestination();
-    backing.connect(backingGain).connect(limiter);
-    vocalBus.connect(vocalDelay).connect(vocalGain).connect(limiter);
-    limiter.connect(output);
+    const disconnect = connectRecordingMix(context, backing, vocal.output, output);
 
     return {
       stream: output.stream,
       write: bytes => backing.port.postMessage(bytes, [bytes.buffer]),
       close() {
-        vocalBus.disconnect(vocalDelay);
+        disconnect();
         backing.port.close();
-        for (const node of [backing, backingGain, vocalDelay, vocalGain, limiter]) node.disconnect();
+        backing.disconnect();
         for (const track of output.stream.getTracks()) track.stop();
       },
     };
@@ -149,13 +156,11 @@
     }
   });
 
-  for (const [name, maximum, getNode] of [
-    ['gain', 1, () => inputGain], ['echo', 0.7, () => echoWet], ['reverb', 0.6, () => reverbWet],
-  ]) {
+  for (const name of controls) {
     $(name).addEventListener('input', event => {
       const value = Number(event.target.value);
-      if (context) getNode().gain.setTargetAtTime(value, context.currentTime, 0.02);
-      $(`${name}Value`).value = `${Math.round(value * 100 / maximum)}%`;
+      vocal?.set(name, value);
+      $(`${name}Value`).value = `${value}%`;
     });
   }
   navigator.mediaDevices.addEventListener('devicechange', () => refreshDevices().catch(() => {}));

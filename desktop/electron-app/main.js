@@ -226,7 +226,7 @@ function createWindow() {
 function startServer() {
   const assets = new Map([
     ['/', 'index.html'], ['/index.html', 'index.html'],
-    ['/audio.js', 'audio.js'], ['/backing-worklet.js', 'backing-worklet.js'],
+    ['/audio.js', 'audio.js'], ['/vocal-effects.js', 'vocal-effects.js'], ['/backing-worklet.js', 'backing-worklet.js'],
     ['/recording-panel.js', 'recording-panel.js'],
   ]);
   server = http.createServer(async (req, res) => {
