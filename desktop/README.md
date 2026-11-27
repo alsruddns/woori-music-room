@@ -8,7 +8,7 @@ Windows용 독립 실행 프로그램입니다. 프로그램 UI는 HTML/CSS 웹 
 
 ## 개발 및 다시 빌드
 
-Python 3.12와 PyInstaller, Node.js 20 이상을 설치합니다. `build.bat`이 Chrome 연결 도우미를 만들고 Windows 포터블 실행 파일을 생성합니다. 개발 실행은 `electron-app`에서 `npm install` 후 `npm start`를 사용합니다.
+Python 3.12와 Node.js 20 이상이 필요합니다. `desktop`에서 `py -3.12 -m pip install -r electron-app/requirements.txt`로 빌드 의존성을 설치한 뒤 `build.bat`을 실행합니다. 개발 실행은 `electron-app`에서 `npm start`를 사용합니다.
 
 ## 사용
 

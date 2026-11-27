@@ -6,11 +6,11 @@ const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { createInterface } = require('node:readline');
 
-let win, chromeHost, server, debugPort, debugSocket, debugTarget;
-let monitorTimer, library = { files: [], links: [] }, libraryFolder = '';
+let win, chromeHost, server;
+let browserReady = false;
+let library = { files: [], links: [] }, libraryFolder = '';
 let requestId = 0;
-const pendingCdp = new Map();
-const lastAutoVideo = new Set();
+const pendingCommands = new Map();
 const dataDir = path.join(app.getPath('userData'), 'library.json');
 const allowedMedia = new Set(['.mp4','.m4v','.webm','.mov','.mkv','.avi','.mp3','.m4a','.wav','.flac','.ogg']);
 
@@ -107,9 +107,12 @@ function startChrome(rect) {
   createInterface({ input: chromeHost.stdout, crlfDelay: Infinity }).on('line', line => {
     try {
       const info = JSON.parse(line);
-      if (info.port) startChromeMonitor(info.port);
+      if (info.ready) browserReady = true;
+      if (info.id) pendingCommands.get(info.id)?.(Boolean(info.ok));
+      const url = info.url && safeYouTube(info.url);
+      if (url && canonicalVideoUrl(url)) enrichAndSave(url).catch(console.error);
       if (info.error) failureReported = true;
-      chromeStatus(info.message);
+      if (info.message) chromeStatus(info.message);
     } catch (error) {
       console.error('[ChromeHost]', error.message);
     }
@@ -120,61 +123,25 @@ function startChrome(rect) {
     chromeStatus(`Chrome 연결 도우미를 시작하지 못했습니다: ${error.message}`);
   });
   chromeHost.on('close', () => {
-    if (monitorTimer) clearInterval(monitorTimer);
-    debugPort = null;
-    closeCdp();
+    browserReady = false;
+    for (const finish of pendingCommands.values()) finish(false);
     chromeHost = null;
     if (!failureReported) chromeStatus('Chrome 연결이 종료되었습니다. 노래방 앱을 다시 실행해 주세요.');
   });
 }
-function closeCdp() {
-  if (debugSocket) { try { debugSocket.close(); } catch {} }
-  debugSocket = null; debugTarget = null;
-  for (const [, pending] of pendingCdp) pending.reject(new Error('Chrome 연결이 바뀌었습니다.'));
-  pendingCdp.clear();
-}
-async function getChromeTargets() {
-  if (!debugPort) return [];
-  try {
-    const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(1200) });
-    return (await response.json()).filter(x => x.type === 'page');
-  } catch { return []; }
-}
-async function ensureCdp() {
-  const targets = await getChromeTargets();
-  const target = targets.find(x => x.url && !x.url.startsWith('devtools://'));
-  if (!target) return false;
-  if (debugSocket?.readyState === WebSocket.OPEN && debugTarget === target.id) return true;
-  closeCdp();
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
-  debugSocket = ws; debugTarget = target.id;
-  ws.addEventListener('message', event => {
-    try {
-      const data = JSON.parse(event.data);
-      const pending = pendingCdp.get(data.id);
-      if (pending) { pendingCdp.delete(data.id); data.error ? pending.reject(new Error(data.error.message)) : pending.resolve(data.result); }
-    } catch {}
-  });
-  try { await new Promise((resolve, reject) => { ws.addEventListener('open', resolve, { once: true }); ws.addEventListener('error', reject, { once: true }); setTimeout(() => reject(new Error('Chrome 연결 시간 초과')), 3000); }); }
-  catch { closeCdp(); return false; }
-  return true;
-}
-async function cdp(method, params = {}) {
-  if (!await ensureCdp()) return false;
+function browserCommand(action, url) {
+  if (!browserReady) return Promise.resolve(false);
   const id = ++requestId;
-  return new Promise((resolve, reject) => {
-    pendingCdp.set(id, { resolve, reject });
-    debugSocket.send(JSON.stringify({ id, method, params }));
-    setTimeout(() => { const request = pendingCdp.get(id); if (request) { pendingCdp.delete(id); reject(new Error('Chrome 응답 시간 초과')); } }, 5000);
+  return new Promise(resolve => {
+    const finish = ok => {
+      clearTimeout(timeout);
+      pendingCommands.delete(id);
+      resolve(ok);
+    };
+    const timeout = setTimeout(() => finish(false), 4000);
+    pendingCommands.set(id, finish);
+    if (!hostCommand({ id, action, url })) finish(false);
   });
-}
-async function moveHistory(delta) {
-  const history = await cdp('Page.getNavigationHistory');
-  if (!history || typeof history.currentIndex !== 'number') return false;
-  const target = history.entries[history.currentIndex + delta];
-  if (!target) return false;
-  await cdp('Page.navigateToHistoryEntry', { entryId: target.id });
-  return true;
 }
 async function enrichAndSave(url, title = '') {
   let metadata = normalizeSongMetadata(title);
@@ -187,23 +154,6 @@ async function enrichAndSave(url, title = '') {
     }
   } catch {}
   addOrUpdateLink(url, metadata, false);
-}
-async function monitorChrome() {
-  const targets = await getChromeTargets();
-  for (const target of targets) {
-    const canonical = canonicalVideoUrl(target.url || '');
-    if (!canonical) continue;
-    const id = videoIdFrom(canonical);
-    if (lastAutoVideo.has(id)) continue;
-    lastAutoVideo.add(id);
-    enrichAndSave(canonical, target.title || '').catch(() => {});
-  }
-}
-function startChromeMonitor(port) {
-  debugPort = Number(port);
-  if (monitorTimer) clearInterval(monitorTimer);
-  monitorTimer = setInterval(() => monitorChrome().catch(() => {}), 1800);
-  monitorChrome().catch(() => {});
 }
 function installKoreanMenu() {
   const template = [
@@ -294,18 +244,15 @@ ipcMain.handle('library:edit', (_e, kind, key, title, artist, url) => {
 });
 ipcMain.handle('media:play', async (_e, file) => {
   if (!file || !fs.existsSync(file) || !allowedMedia.has(path.extname(file).toLowerCase())) return false;
-  return !!await cdp('Page.navigate', { url: pathToFileURL(file).href });
+  return browserCommand('navigate', pathToFileURL(file).href);
 });
 ipcMain.handle('youtube:navigate', async (_e, value) => {
   const url = safeYouTube(value); if (!url) return false;
-  try {
-    const result = await cdp('Page.navigate', { url });
-    return Boolean(result && !result.errorText);
-  } catch { return false; }
+  return browserCommand('navigate', url);
 });
-ipcMain.handle('youtube:back', async () => { try { return await moveHistory(-1); } catch { return false; } });
-ipcMain.handle('youtube:forward', async () => { try { return await moveHistory(1); } catch { return false; } });
-ipcMain.handle('youtube:reload', async () => { try { return Boolean(await cdp('Page.reload', { ignoreCache: true })); } catch { return false; } });
+ipcMain.handle('youtube:back', () => browserCommand('back'));
+ipcMain.handle('youtube:forward', () => browserCommand('forward'));
+ipcMain.handle('youtube:reload', () => browserCommand('reload'));
 ipcMain.on('layout:video', (event, rect) => {
   if (event.sender !== win?.webContents || !rect || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key]))) return;
   if (rect.width < 1 || rect.height < 1) return;

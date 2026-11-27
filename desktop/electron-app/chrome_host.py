@@ -9,6 +9,10 @@ import subprocess
 import sys
 from threading import Thread
 import time
+from urllib.parse import urlsplit
+
+import uiautomation as automation
+from comtypes import COMError
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -27,6 +31,7 @@ SWP_SHOWWINDOW = 0x0040
 SWP_HIDEWINDOW = 0x0080
 WM_CLOSE = 0x0010
 PM_REMOVE = 0x0001
+ADDRESS_FIELD_ID = "view_1012"
 
 
 def bind(name, result_type, *argument_types):
@@ -118,6 +123,51 @@ def layout(clip, hwnd, rect, *, frame_changed=False):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def address_field(hwnd):
+    root = automation.ControlFromHandle(hwnd)
+    if root is None:
+        return None
+    address = root.EditControl(
+        searchDepth=9,
+        Compare=lambda control, depth: (
+            control.AutomationId == ADDRESS_FIELD_ID or control.ClassName == "OmniboxViewViews"
+        ),
+    )
+    return address if address.Exists(0) else None
+
+
+def report_page(address, previous):
+    if address.HasKeyboardFocus:
+        return previous
+    raw = address.GetValuePattern().Value
+    # Chrome can omit the HTTPS scheme in its address bar.
+    url = raw if "://" in raw else f"https://{raw}"
+    parsed = urlsplit(url)
+    if parsed.hostname in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"} and parsed.path == "/watch":
+        if url != previous:
+            emit("", url=url)
+        return url
+    return None
+
+
+def control_browser(address, command, pid):
+    action = command["action"]
+    if address is None or not address.SetFocus():
+        return False
+    focused = automation.GetFocusedControl()
+    if focused is None or focused.ProcessId != pid or not automation.ControlsAreSame(address, focused):
+        return False
+    if action == "navigate":
+        value = address.GetValuePattern()
+        if value is None or not value.SetValue(command["url"], waitTime=0):
+            return False
+        keys = "{Enter}"
+    else:
+        keys = {"back": "{Alt}{Left}", "forward": "{Alt}{Right}", "reload": "{F5}"}[action]
+    automation.SendKeys(keys, waitTime=0)
+    return True
+
+
 def run_window(clip, hwnd, process):
     commands = Queue()
 
@@ -130,10 +180,20 @@ def run_window(clip, hwnd, process):
 
     Thread(target=read_commands, daemon=True).start()
     message = wintypes.MSG()
+    next_check = 0
+    previous = None
     while process.poll() is None:
         while peek_message(ctypes.byref(message), None, 0, 0, PM_REMOVE):
             translate_message(ctypes.byref(message))
             dispatch_message(ctypes.byref(message))
+        if time.monotonic() >= next_check:
+            next_check = time.monotonic() + 1.5
+            try:
+                address = address_field(hwnd)
+                if address is not None:
+                    previous = report_page(address, previous)
+            except (COMError, OSError, LookupError, ValueError):
+                pass
         try:
             command = commands.get(timeout=0.025)
         except Empty:
@@ -142,6 +202,12 @@ def run_window(clip, hwnd, process):
             return
         if command["action"] == "resize":
             layout(clip, hwnd, command)
+        elif "id" in command:
+            try:
+                ok = control_browser(address_field(hwnd), command, process.pid)
+            except (COMError, OSError, LookupError, ValueError):
+                ok = False
+            emit("", id=command["id"], ok=ok)
 
 
 def main():
@@ -154,7 +220,6 @@ def main():
         return 3
 
     profile.mkdir(parents=True, exist_ok=True)
-    port_file = profile / "DevToolsActivePort"
     clip = create_window(
         0, "STATIC", None, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
         0, 0, 0, 0, parent, None, None, None,
@@ -165,8 +230,7 @@ def main():
     process = subprocess.Popen(
         [str(chrome), f"--user-data-dir={profile}", "--no-first-run",
          "--no-default-browser-check", "--disable-session-crashed-bubble",
-         "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0",
-         "--window-position=-32000,-32000", "--window-size=2,2", f"--app={url}"],
+         "--new-window", "--window-position=-32000,-32000", "--window-size=500,500", url],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
@@ -183,17 +247,7 @@ def main():
 
         attach_chrome(hwnd, clip)
         layout(clip, hwnd, rect, frame_changed=True)
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            try:
-                port = int(port_file.read_text(encoding="utf-8").splitlines()[0])
-                break
-            except (OSError, IndexError, ValueError):
-                time.sleep(0.1)
-        else:
-            raise RuntimeError("Chrome이 응답하지 않습니다. 노래방 앱을 다시 실행해 주세요.")
-
-        emit("Chrome을 연결했습니다.", port=port)
+        emit("Chrome을 연결했습니다. YouTube 로그인은 가운데 브라우저에서 진행하세요.", ready=True)
         run_window(clip, hwnd, process)
     finally:
         if hwnd:
