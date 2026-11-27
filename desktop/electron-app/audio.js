@@ -1,17 +1,21 @@
 (() => {
   const $ = id => document.getElementById(id);
-  const { createGraph, softPeak, connectRecordingMix, isLoopback } = window.karaokeVocal;
+  const { createGraph, connectMonitoring, connectRecordingMix, isLoopback } = window.karaokeVocal;
   const controls = ['gain', 'echo', 'reverb'];
-  let context, stream, source, vocal, monitorGain, modulePromise, meterTimer;
+  let context, stream, source, vocal, setMonitor, modulePromise, meterTimer;
+
+  function monitorMode() {
+    if ($('monitorEffects').checked) return 'effects';
+    return $('monitor').checked ? 'full' : 'off';
+  }
 
   function buildGraph() {
     if (context) return;
     context = new AudioContext({ latencyHint: 'interactive' });
     vocal = createGraph(context);
-    monitorGain = context.createGain();
-    vocal.output.connect(softPeak(context, 0.92)).connect(monitorGain).connect(context.destination);
+    setMonitor = connectMonitoring(context, vocal, context.destination);
     for (const name of controls) vocal.set(name, $(name).value, false);
-    monitorGain.gain.value = $('monitor').checked ? 1 : 0;
+    setMonitor(monitorMode(), false);
   }
 
   function stopMeter() {
@@ -144,9 +148,12 @@
 
   $('connect').addEventListener('click', connect);
   $('micSelect').addEventListener('change', () => { if (hasMic()) connect(); });
-  $('monitor').addEventListener('change', () => {
-    if (context) monitorGain.gain.setTargetAtTime($('monitor').checked ? 1 : 0, context.currentTime, 0.02);
-  });
+  for (const [active, other] of [['monitor', 'monitorEffects'], ['monitorEffects', 'monitor']]) {
+    $(active).addEventListener('change', () => {
+      if ($(active).checked) $(other).checked = false;
+      setMonitor?.(monitorMode());
+    });
+  }
   $('outputSelect').addEventListener('change', async () => {
     buildGraph();
     try {

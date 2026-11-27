@@ -49,8 +49,10 @@
       </section>
       <section class="card"><p class="label">입력 마이크</p><div class="row"><select id="micSelect" aria-label="마이크 선택"><option value="">마이크 선택</option></select><button id="connect" class="primary">연결</button></div><div class="permission" id="permission">연결을 눌러 마이크 권한을 허용하세요.</div>
         <label class="hint" for="micLevel">마이크 입력 신호</label><meter id="micLevel" min="0" max="1" value="0" style="display:block;width:100%"></meter>
-        <p class="label" style="margin-top:14px">내 목소리 출력</p><select id="outputSelect" style="width:100%" aria-label="내 목소리 출력"><option value="">Windows 기본 출력</option></select><label class="check"><input id="monitor" type="checkbox" checked><span>내 목소리를 헤드폰으로 듣기</span></label>
-        <p class="hint">① Windows 작업표시줄의 스피커 메뉴에서 Scarlett Solo를 선택하세요.<br>② 앱의 이 메뉴는 ‘Windows 기본 출력’으로 두세요. Scarlett의 Direct Monitor는 꺼 주세요.</p></section>
+        <p class="label" style="margin-top:14px">헤드폰 모니터 출력</p><select id="outputSelect" style="width:100%" aria-label="헤드폰 모니터 출력"><option value="">Windows 기본 출력</option></select>
+        <label class="check"><input id="monitor" type="checkbox" checked><span>내 목소리를 헤드폰으로 듣기</span></label>
+        <label class="check"><input id="monitorEffects" type="checkbox"><span>에코·리버브만 헤드폰으로 듣기</span></label>
+        <p class="hint">Windows 소리 출력은 Scarlett Solo, 앱 출력은 ‘Windows 기본 출력’으로 두세요. Scarlett의 Direct Monitor를 켜고 싶다면 앱에서 ‘에코·리버브만 듣기’를 선택하세요.</p></section>
       <section class="card"><p class="label">보컬 조절</p>
         <div class="control"><div class="control-head"><label for="gain">마이크 음량</label><output id="gainValue" for="gain">100%</output></div><input id="gain" type="range" min="0" max="200" step="1" value="100"></div>
         <div class="control"><div class="control-head"><label for="echo">에코</label><output id="echoValue" for="echo">25%</output></div><input id="echo" type="range" min="0" max="200" step="1" value="25"></div>

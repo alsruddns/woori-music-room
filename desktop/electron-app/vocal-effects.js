@@ -78,14 +78,16 @@
     hall.normalize = false;
     hall.buffer = makeHall(context);
     const reverb = context.createGain();
+    const effects = context.createGain();
     const output = context.createGain();
 
     input.connect(meter);
     meter.connect(dry).connect(output);
     meter.connect(delay).connect(echoDamping);
     echoDamping.connect(feedback).connect(delay);
-    echoDamping.connect(echo).connect(output);
-    meter.connect(hall).connect(reverb).connect(output);
+    echoDamping.connect(echo).connect(effects);
+    meter.connect(hall).connect(reverb).connect(effects);
+    effects.connect(output);
 
     function change(param, value, smooth) {
       if (smooth) param.setTargetAtTime(value, context.currentTime, 0.02);
@@ -105,7 +107,22 @@
     set('gain', 100, false);
     set('echo', 25, false);
     set('reverb', 20, false);
-    return { input, meter, output, set };
+    return { input, meter, output, effects, set };
+  }
+
+  function connectMonitoring(context, vocal, target) {
+    const full = context.createGain();
+    const effects = context.createGain();
+    full.gain.value = effects.gain.value = 0;
+    vocal.output.connect(softPeak(context, 0.92)).connect(full).connect(target);
+    vocal.effects.connect(softPeak(context, 0.92)).connect(effects).connect(target);
+    return (mode, smooth = true) => {
+      for (const [name, bus] of [['full', full], ['effects', effects]]) {
+        const volume = Number(name === mode);
+        if (smooth) bus.gain.setTargetAtTime(volume, context.currentTime, 0.02);
+        else bus.gain.value = volume;
+      }
+    };
   }
 
   function connectRecordingMix(context, backing, vocal, target) {
@@ -125,7 +142,7 @@
   }
 
   window.karaokeVocal = {
-    createGraph, softPeak, connectRecordingMix,
+    createGraph, connectMonitoring, connectRecordingMix,
     isLoopback: name => loopbackName.test(name || ''),
   };
 })();
