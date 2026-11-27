@@ -1,0 +1,24 @@
+# Dependencies and generated desktop bundles
+desktop/electron-app/node_modules/
+desktop/electron-app/dist/
+desktop/electron-app/build/
+desktop/electron-app/__pycache__/
+desktop/electron-app/pyinstaller-work/
+desktop/electron-app/ChromeHost.spec
+desktop/electron-app/.electron-builder-cache/
+desktop/electron-app/.npm-cache/
+desktop/build/
+desktop/dist/
+desktop/__pycache__/
+desktop/우리 집 노래방.spec
+
+# Site workflow checkout and generated package
+desktop/hosted-site/
+desktop/woori-karaoke-site-source.zip
+
+# Generated portable app binary (build.bat recreates this)
+desktop/site/downloads/woori-home-karaoke.exe
+
+# Local user data
+library.json
+*.log

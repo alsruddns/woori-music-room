@@ -1,10 +1,10 @@
 # 우리 집 노래방
 
-Windows용 개인 노래방 앱입니다. YouTube는 앱 내부 브라우저에서 직접 재생하고, 웹 기반 UI에서 마이크 입력, 에코, 리버브, 로컬 미디어 목록을 관리합니다.
+Windows용 개인 노래방 앱입니다. HTML/CSS UI 안에 PC의 Google Chrome 창을 연결해 YouTube를 재생하며, 오른쪽에서 마이크 입력, 에코, 리버브, 링크와 로컬 미디어 목록을 관리합니다.
 
 ## 다운로드 및 실행
 
-현재 Windows 포터블 빌드와 사용 안내는 `desktop/site`에 있습니다. 소스에서 개발 실행하려면 Node.js 20 이상을 설치한 뒤:
+현재 Windows 포터블 빌드와 사용 안내는 `desktop/site`에 있습니다. Chrome이 설치된 Windows PC에서 실행합니다. 소스에서 개발 실행하려면 Python 3.12/PyInstaller와 Node.js 20 이상을 설치한 뒤:
 
 ```powershell
 cd desktop/electron-app

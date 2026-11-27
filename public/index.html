@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101113">
+  <title>우리 집 노래방</title>
+  <style>
+    :root{color-scheme:dark;--bg:#101113;--panel:#191b1f;--panel2:#202228;--line:#30333b;--muted:#a0a4af;--white:#f6f5f2;--lime:#c7f36b;--pink:#f5a0bd}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -20%,#292d2b 0,#101113 46rem);color:var(--white);font:15px/1.5 Inter,"Pretendard","Noto Sans KR",system-ui,sans-serif;min-height:100vh}
+    button,input,select{font:inherit}button{cursor:pointer;color:inherit}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+    .shell{width:min(1180px,calc(100% - 40px));margin:auto;padding:26px 0 48px}.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:28px}.brand{display:flex;align-items:center;gap:12px}.brandmark{width:40px;height:40px;border-radius:14px;background:var(--lime);color:#15170f;display:grid;place-items:center;font-size:20px;font-weight:900}.brand h1{font-size:18px;letter-spacing:-.04em;margin:0}.brand p{margin:0;color:var(--muted);font-size:12px}.status{display:flex;align-items:center;gap:8px;color:#d7d9d3;font-size:12px;border:1px solid var(--line);border-radius:30px;padding:8px 12px}.dot{width:8px;height:8px;border-radius:50%;background:#666}.dot.ready{background:var(--lime);box-shadow:0 0 12px #c7f36b88}
+    .layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:18px}.card{border:1px solid var(--line);background:linear-gradient(145deg,#1c1e22ee,#17191c);border-radius:20px;box-shadow:0 20px 60px #0002}.sidebar{padding:20px;height:max-content}.section-label{font-size:11px;font-weight:750;color:var(--muted);letter-spacing:.12em;text-transform:uppercase;margin:2px 0 12px}.upload{display:block;border:1px dashed #535760;background:#202227;border-radius:14px;padding:14px;margin-bottom:10px;transition:.2s}.upload:hover{border-color:var(--lime);background:#25292a}.upload strong{display:block;font-size:13px}.upload small{display:block;color:var(--muted);font-size:11px;margin-top:3px}.upload input{display:none}.loaded{display:none;margin:16px 0 4px;padding:13px;border-radius:13px;background:#24272c}.loaded.visible{display:block}.loaded .title{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.loaded .meta{font-size:11px;color:var(--muted);margin-top:4px}.divider{height:1px;background:var(--line);margin:20px 0}.device-row{display:flex;gap:8px;align-items:center}.select{width:100%;min-width:0;color:#e9e9e5;background:#24272c;border:1px solid #393c43;border-radius:10px;padding:10px 11px;font-size:12px}.small-btn{white-space:nowrap;border:1px solid #41444c;background:#282b31;border-radius:10px;padding:9px 11px;font-size:12px}.small-btn:hover{border-color:var(--lime)}.hint{color:var(--muted);font-size:11px;margin:10px 0 0}.notice{color:#c8c9c4;background:#222329;border-radius:12px;padding:12px;font-size:11px;margin-top:18px}
+    .main{overflow:hidden}.stage{min-height:460px;position:relative;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:40px 7%;text-align:center;background:radial-gradient(ellipse at center,#32352d 0,#202220 40%,#1a1c1f 72%);border-radius:20px 20px 0 0}.stage::before{content:"";position:absolute;inset:0;opacity:.14;background-image:linear-gradient(transparent 95%,#aaa 96%),linear-gradient(90deg,transparent 95%,#aaa 96%);background-size:42px 42px;mask-image:linear-gradient(to bottom,transparent,#000)}.stage>*{position:relative}.eyebrow{font-size:11px;color:var(--lime);font-weight:800;letter-spacing:.2em;text-transform:uppercase;margin-bottom:18px}.song-name{font-size:clamp(28px,5vw,52px);font-weight:850;letter-spacing:-.055em;line-height:1.12;margin:0 0 8px;max-width:800px}.artist{color:#b5b8b1;font-size:15px;margin:0 0 46px}.lyrics{width:100%;max-width:760px;min-height:125px;display:flex;flex-direction:column;justify-content:center;gap:13px}.lyric{font-size:clamp(17px,2.5vw,26px);color:#93968f;font-weight:650;transition:.18s;line-height:1.35}.lyric.current{font-size:clamp(21px,3vw,34px);color:var(--lime);text-shadow:0 0 28px #c7f36b3d}.empty-lyrics{font-size:14px;color:#a4a79f;max-width:420px}.empty-lyrics b{display:block;color:#ecece5;font-size:17px;margin-bottom:6px}.controls{padding:21px 24px 23px}.trackline{display:flex;align-items:center;gap:12px}.time{font-variant-numeric:tabular-nums;color:#c3c4bf;font-size:11px;min-width:36px}.range{width:100%;height:5px;accent-color:var(--lime);cursor:pointer}.buttons{display:flex;align-items:center;justify-content:center;gap:12px;margin:20px 0 18px}.icon-btn,.play-btn{border:0;display:grid;place-items:center}.icon-btn{width:38px;height:38px;border-radius:50%;background:transparent;color:#d0d1cd;font-size:16px}.icon-btn:hover{background:#2a2d31}.play-btn{width:54px;height:54px;border-radius:50%;background:var(--lime);color:#15170f;font-size:21px;padding-left:4px;box-shadow:0 5px 25px #c7f36b30}.play-btn:hover{transform:scale(1.04)}.mix{display:grid;grid-template-columns:1fr 1fr;gap:16px}.mix-item{display:flex;align-items:center;gap:10px;color:#d2d3ce;font-size:11px}.mix-item label{white-space:nowrap}.mix-item input{accent-color:var(--lime);width:100%;height:4px}.bottom{display:flex;justify-content:space-between;align-items:center;margin-top:15px;gap:12px}.record-btn{border:1px solid #573544;background:#32242a;color:#ffc8d9;border-radius:11px;padding:10px 14px;font-size:12px;font-weight:700}.record-btn:hover{background:#49303b}.record-btn.recording{background:#852a43;color:white;animation:pulse 1.2s infinite}.record-download{font-size:11px;color:var(--lime);text-decoration:none}.footnote{color:#858991;font-size:10px;text-align:right}.tag{border:1px solid #40434a;padding:5px 8px;border-radius:20px;color:#bfc1bb;font-size:10px}
+    .yt-form{display:flex;gap:7px;margin:8px 0}.yt-input{min-width:0;width:100%;background:#24272c;border:1px solid #393c43;border-radius:10px;padding:10px;color:var(--white);font-size:11px}.yt-submit{border:0;border-radius:10px;background:var(--lime);color:#15170f;padding:0 12px;font-size:11px;font-weight:800;white-space:nowrap}.yt-link{color:var(--lime);font-size:11px;text-decoration:none}.yt-link:hover{text-decoration:underline}.youtube-frame{display:none;width:min(100%,820px);aspect-ratio:16/9;border:0;border-radius:12px;background:#000;box-shadow:0 16px 55px #0008}.stage.youtube-mode .eyebrow,.stage.youtube-mode .song-name,.stage.youtube-mode .artist,.stage.youtube-mode .lyrics{display:none}.stage.youtube-mode .youtube-frame{display:block}.youtube-fallback{display:none;position:absolute;bottom:14px;left:50%;transform:translateX(-50%);background:var(--lime);color:#15170f;text-decoration:none;font-weight:800;font-size:12px;padding:10px 15px;border-radius:22px;white-space:nowrap;z-index:2}.youtube-fallback[hidden]{display:none!important}.stage.youtube-mode .youtube-fallback:not([hidden]){display:block}.controls.youtube-mode .trackline,.controls.youtube-mode .buttons,.controls.youtube-mode .mix,.controls.youtube-mode .record-btn{display:none}.fx-row{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:14px}.fx-title{font-size:11px;color:#d2d3ce;margin-bottom:5px}.fx-row input{width:100%;height:4px;accent-color:var(--lime)}
+    @keyframes pulse{50%{box-shadow:0 0 0 5px #f05a7b22}}@media(max-width:760px){.shell{width:min(100% - 24px,600px);padding-top:17px}.layout{grid-template-columns:1fr}.sidebar{order:2}.main{order:1}.stage{min-height:380px;padding:30px 6%}.artist{margin-bottom:35px}.top{margin-bottom:18px}.mix{grid-template-columns:1fr}.footnote{text-align:left}.bottom{align-items:flex-start;flex-direction:column}}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="top">
+      <div class="brand"><div class="brandmark">♪</div><div><h1>우리 집 노래방</h1><p>오늘은 우리만의 무대</p></div></div>
+      <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">마이크를 연결해 주세요</span></div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar card">
+        <div class="section-label">내 노래</div>
+        <label class="upload"><strong>＋ 반주 파일 고르기</strong><small>이 기기에서 오디오 파일 선택</small><input id="audioFile" type="file" accept="audio/*"></label>
+        <label class="upload"><strong>＋ 가사 파일 고르기</strong><small>.lrc 타임드 가사 파일</small><input id="lyricFile" type="file" accept=".lrc,text/plain"></label>
+        <div class="section-label" style="margin-top:18px">유튜브 노래방</div>
+        <form class="yt-form" id="youtubeForm"><input class="yt-input" id="youtubeUrl" type="url" placeholder="노래방 영상 링크 붙여넣기" aria-label="YouTube 영상 링크"><button class="yt-submit" type="submit">재생</button></form>
+        <a class="yt-link" href="https://www.youtube.com/channel/UCZUhx8ClCv6paFW7qi3qljg" target="_blank" rel="noopener">TJ노래방 공식 채널에서 곡 찾기 ↗</a>
+        <div class="loaded" id="loadedSong"><div class="title" id="loadedTitle"></div><div class="meta" id="loadedMeta">반주와 가사를 준비했어요</div></div>
+
+        <div class="divider"></div>
+        <div class="section-label">마이크 설정</div>
+        <div class="device-row"><select class="select" id="micSelect" aria-label="마이크 선택"><option value="">마이크 선택</option></select><button class="small-btn" id="micConnect">연결</button></div>
+        <p class="hint">SM58이 연결된 Scarlett 입력을 선택하세요.</p>
+        <div class="section-label" style="margin-top:18px">소리 출력</div>
+        <select class="select" id="speakerSelect" aria-label="헤드폰 출력 선택"><option value="">컴퓨터 기본 출력</option></select>
+        <p class="hint" id="speakerHint">Scarlett에 헤드폰을 꽂고 출력 장치로 선택하세요.</p>
+        <label class="device-row" style="margin-top:13px"><input type="checkbox" id="softwareMonitor" style="accent-color:var(--lime)"><span style="font-size:11px">프로그램 효과 모니터링</span></label>
+        <p class="hint">에코·리버브를 헤드폰으로 들으려면 체크하고 Scarlett의 Direct 버튼은 꺼 주세요. 프로그램 모니터링에는 약간의 지연이 생길 수 있어요.</p>
+        <div class="notice">곡 파일과 녹음은 이 브라우저에서 처리됩니다. 개인적으로 사용할 권리가 있는 반주와 가사 파일을 선택해 주세요.</div>
+      </aside>
+
+      <main class="main card">
+        <section class="stage" id="stage">
+          <div class="eyebrow">SING IT YOUR WAY</div>
+          <h2 class="song-name" id="songName">첫 곡을 골라 주세요</h2>
+          <p class="artist" id="artistName">반주 파일을 불러오면 여기서 시작해요</p>
+          <div class="lyrics" id="lyrics"><div class="empty-lyrics"><b>오늘의 무대가 기다리고 있어요</b>왼쪽에서 반주와 .lrc 가사를 불러와 보세요</div></div>
+          <iframe class="youtube-frame" id="youtubeFrame" title="유튜브 노래방 영상" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+          <a class="youtube-fallback" id="youtubeFallback" target="_blank" rel="noopener" hidden>YouTube에서 바로 보기 ↗</a>
+        </section>
+        <section class="controls" id="controlPanel">
+          <div class="trackline"><span class="time" id="currentTime">0:00</span><input class="range" id="seek" type="range" min="0" max="1000" value="0" aria-label="곡 위치"><span class="time" id="duration">0:00</span></div>
+          <div class="buttons"><button class="icon-btn" id="restart" title="처음부터">↺</button><button class="play-btn" id="play" title="재생" aria-label="재생">▶</button><button class="icon-btn" id="stop" title="정지">■</button></div>
+          <div class="mix">
+            <div class="mix-item"><label for="musicVolume">반주</label><input id="musicVolume" type="range" min="0" max="1" step="0.01" value="0.8"><span id="musicValue">80%</span></div>
+            <div class="mix-item"><label for="micVolume">마이크 녹음</label><input id="micVolume" type="range" min="0" max="2" step="0.01" value="1"><span id="micValue">100%</span></div>
+          </div>
+          <div class="fx-row">
+            <div><div class="fx-title">마이크 에코 <span id="echoValue">25%</span></div><input id="echoLevel" type="range" min="0" max="0.7" step="0.01" value="0.25" aria-label="마이크 에코"></div>
+            <div><div class="fx-title">공간감(리버브) <span id="reverbValue">15%</span></div><input id="reverbLevel" type="range" min="0" max="0.6" step="0.01" value="0.15" aria-label="리버브"></div>
+          </div>
+          <div class="bottom"><div style="display:flex;align-items:center;gap:10px"><button class="record-btn" id="record">● 녹음 시작</button><a class="record-download" id="recordDownload" hidden></a></div><span class="footnote" id="footnote">녹음은 반주와 마이크를 섞어 파일로 저장합니다.</span></div>
+        </section>
+      </main>
+    </div>
+    <audio id="audio" preload="metadata"></audio>
+  </div>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const audio = $('audio');
+  let audioUrl = '', lyricsData = [], ctx, musicGain, micGain, monitorGain, echoDelay, echoFeedback, echoWet, reverbNode, reverbWet, recordDest, mediaSource, micStream, micSource, recorder, chunks = [], recordUrl = '';
+  let songTitle = '첫 곡을 골라 주세요', youtubeMode = false;
+  const formatTime = s => { if (!Number.isFinite(s)) return '0:00'; const n = Math.floor(s); return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`; };
+  function initAudio() {
+    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+    ctx = new (window.AudioContext || window.webkitAudioContext)({latencyHint:'interactive'});
+    mediaSource = ctx.createMediaElementSource(audio);
+    musicGain = ctx.createGain(); micGain = ctx.createGain(); monitorGain = ctx.createGain(); recordDest = ctx.createMediaStreamDestination();
+    mediaSource.connect(musicGain); musicGain.connect(ctx.destination); musicGain.connect(recordDest);
+    micGain.connect(recordDest); monitorGain.connect(ctx.destination);
+    echoDelay=ctx.createDelay(1);echoDelay.delayTime.value=.28;echoFeedback=ctx.createGain();echoFeedback.gain.value=.28;echoWet=ctx.createGain();
+    micGain.connect(echoDelay);echoDelay.connect(echoFeedback);echoFeedback.connect(echoDelay);echoDelay.connect(echoWet);echoWet.connect(recordDest);echoWet.connect(monitorGain);
+    reverbNode=ctx.createConvolver();const impulseLength=Math.floor(ctx.sampleRate*1.65);const impulse=ctx.createBuffer(2,impulseLength,ctx.sampleRate);
+    for(let channel=0;channel<2;channel++){const data=impulse.getChannelData(channel);for(let i=0;i<impulseLength;i++)data[i]=(Math.random()*2-1)*Math.pow(1-i/impulseLength,2.8);}
+    reverbNode.buffer=impulse;reverbWet=ctx.createGain();micGain.connect(reverbNode);reverbNode.connect(reverbWet);reverbWet.connect(recordDest);reverbWet.connect(monitorGain);
+    musicGain.gain.value = Number($('musicVolume').value); micGain.gain.value = Number($('micVolume').value);
+    monitorGain.gain.value = $('softwareMonitor').checked ? 1 : 0;
+    echoWet.gain.value=Number($('echoLevel').value);reverbWet.gain.value=Number($('reverbLevel').value);
+  }
+  function parseLrc(text) {
+    const out=[];
+    for (const row of text.split(/\r?\n/)) {
+      const tags=[...row.matchAll(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+      const lyric=row.replace(/\[[^\]]+\]/g,'').trim(); if(!lyric) continue;
+      for(const m of tags){ const frac=(m[3]||'0'); const ms=Number(frac.padEnd(3,'0').slice(0,3)); out.push({time:Number(m[1])*60+Number(m[2])+ms/1000,text:lyric}); }
+    }
+    return out.sort((a,b)=>a.time-b.time);
+  }
+  function renderLyrics() {
+    if (!lyricsData.length) return;
+    const t=audio.currentTime; let idx=-1;
+    for(let i=0;i<lyricsData.length;i++){if(lyricsData[i].time<=t)idx=i;else break;}
+    const wrap=$('lyrics'); wrap.replaceChildren();
+    const previous=idx>=0?lyricsData[idx].text:'♪';
+    const current=idx>=0?lyricsData[idx].text:'가사를 따라 불러 보세요';
+    const next=idx+1<lyricsData.length?lyricsData[idx+1].text:'';
+    for(const [text,cls] of [[previous,'lyric'],[current,'lyric current'],[next,'lyric']]){if(!text)continue;const div=document.createElement('div');div.className=cls;div.textContent=text;wrap.append(div);}
+  }
+  function leaveYoutubeMode(){
+    if(!youtubeMode)return;
+    youtubeMode=false;$('stage').classList.remove('youtube-mode');$('controlPanel').classList.remove('youtube-mode');
+    $('youtubeFrame').src='about:blank';$('youtubeFallback').hidden=true;$('footnote').textContent='녹음은 반주와 마이크를 섞어 파일로 저장합니다.';
+  }
+  $('youtubeForm').addEventListener('submit',e=>{
+    e.preventDefault();const raw=$('youtubeUrl').value.trim();let videoId='';
+    try{const u=new URL(raw);if(u.hostname==='youtu.be'||u.hostname.endsWith('.youtu.be'))videoId=u.pathname.split('/').filter(Boolean)[0]||'';else if(u.hostname.endsWith('youtube.com'))videoId=u.searchParams.get('v')||u.pathname.match(/^\/(?:embed|shorts|live)\/([^/?]+)/)?.[1]||'';}catch{}
+    if(!/^[A-Za-z0-9_-]{11}$/.test(videoId)){$('statusText').textContent='유효한 YouTube 영상 링크를 붙여 넣어 주세요';return;}
+    audio.pause();$('play').textContent='▶';youtubeMode=true;$('stage').classList.add('youtube-mode');$('controlPanel').classList.add('youtube-mode');
+    $('youtubeFrame').src=`https://www.youtube.com/embed/${videoId}?autoplay=1&controls=1&rel=0`;$('youtubeFallback').href=`https://www.youtube.com/watch?v=${videoId}`;$('youtubeFallback').hidden=false;
+    $('songName').textContent='YouTube 노래방';$('artistName').textContent='영상에서 반주와 가사를 확인하세요';
+    $('footnote').textContent='YouTube 재생은 앱 녹음에 섞이지 않습니다. 영상 소리는 Windows 기본 출력 장치로 나옵니다.';$('statusText').textContent='YouTube 영상 재생';
+  });
+  $('audioFile').addEventListener('change', e => {
+    const file=e.target.files?.[0]; if(!file)return;
+    leaveYoutubeMode();
+    initAudio(); if(audioUrl)URL.revokeObjectURL(audioUrl); audioUrl=URL.createObjectURL(file); audio.src=audioUrl; songTitle=file.name.replace(/\.[^.]+$/,'');
+    $('songName').textContent=songTitle; $('artistName').textContent='나만의 노래방'; $('loadedTitle').textContent=songTitle; $('loadedMeta').textContent=`${(file.size/1048576).toFixed(1)} MB · 이 브라우저에서 재생`; $('loadedSong').classList.add('visible');
+    if(!lyricsData.length)$('lyrics').innerHTML='<div class="empty-lyrics"><b>가사 파일을 불러와 주세요</b>곡과 같은 이름의 .lrc 파일을 선택하면 자동으로 따라갑니다</div>';
+  });
+  $('lyricFile').addEventListener('change', async e => {const f=e.target.files?.[0];if(!f)return;lyricsData=parseLrc(await f.text());$('loadedMeta').textContent=lyricsData.length?`${lyricsData.length}줄의 타임드 가사 준비됨`:'가사에서 타임스탬프를 찾지 못했어요 (.lrc 형식 필요)';renderLyrics();});
+  $('play').addEventListener('click', async()=>{initAudio();if(!audio.src){$('audioFile').click();return;}if(audio.paused){await audio.play();$('play').textContent='Ⅱ';}else{audio.pause();$('play').textContent='▶';}});
+  $('stop').addEventListener('click',()=>{audio.pause();audio.currentTime=0;$('play').textContent='▶';});
+  $('restart').addEventListener('click',()=>{audio.currentTime=0;if(audio.src){initAudio();audio.play();$('play').textContent='Ⅱ';}});
+  $('seek').addEventListener('input',()=>{if(audio.duration)audio.currentTime=audio.duration*Number($('seek').value)/1000;});
+  audio.addEventListener('timeupdate',()=>{if(audio.duration){$('seek').value=String(Math.round(audio.currentTime/audio.duration*1000));$('currentTime').textContent=formatTime(audio.currentTime);}renderLyrics();});
+  audio.addEventListener('loadedmetadata',()=>{$('duration').textContent=formatTime(audio.duration);});
+  audio.addEventListener('ended',()=>{$('play').textContent='▶';});
+  $('musicVolume').addEventListener('input',e=>{if(musicGain)musicGain.gain.value=Number(e.target.value);$('musicValue').textContent=`${Math.round(e.target.value*100)}%`;});
+  $('micVolume').addEventListener('input',e=>{if(micGain)micGain.gain.value=Number(e.target.value);$('micValue').textContent=`${Math.round(e.target.value*100)}%`;});
+  $('echoLevel').addEventListener('input',e=>{if(echoWet)echoWet.gain.setTargetAtTime(Number(e.target.value),ctx.currentTime,.02);$('echoValue').textContent=`${Math.round(Number(e.target.value)/.7*100)}%`;});
+  $('reverbLevel').addEventListener('input',e=>{if(reverbWet)reverbWet.gain.setTargetAtTime(Number(e.target.value),ctx.currentTime,.02);$('reverbValue').textContent=`${Math.round(Number(e.target.value)/.6*100)}%`;});
+  $('softwareMonitor').addEventListener('change',e=>{initAudio();monitorGain.gain.setTargetAtTime(e.target.checked?1:0,ctx.currentTime,.015);});
+  async function refreshDevices(){
+    try{
+      const devices=await navigator.mediaDevices.enumerateDevices();
+      const input=$('micSelect'),oldInput=input.value;input.innerHTML='<option value="">마이크 선택</option>';
+      for(const d of devices.filter(x=>x.kind==='audioinput')){const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||`마이크 ${input.length}`;input.append(o);}if(oldInput)input.value=oldInput;
+      const output=$('speakerSelect'),oldOutput=output.value;output.innerHTML='<option value="">컴퓨터 기본 출력</option>';
+      for(const d of devices.filter(x=>x.kind==='audiooutput')){const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||`출력 장치 ${output.length}`;output.append(o);}if(oldOutput)output.value=oldOutput;
+      if(!ctx?.setSinkId)$('speakerHint').textContent='브라우저가 출력 선택을 지원하지 않으면 Windows 기본 출력 장치를 Scarlett로 설정하세요.';
+    }catch{}
+  }
+  $('speakerSelect').addEventListener('change',async e=>{try{initAudio();if(ctx.setSinkId)await ctx.setSinkId(e.target.value||'');else $('speakerHint').textContent='이 브라우저는 출력 선택을 지원하지 않아요. Windows 기본 출력을 Scarlett로 설정하세요.';}catch{$('speakerHint').textContent='출력 선택에 실패했어요. Windows 기본 출력을 Scarlett로 설정하세요.';}});
+  $('micConnect').addEventListener('click',async()=>{
+    try{
+      if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null;micSource=null;}
+      initAudio(); micStream=await navigator.mediaDevices.getUserMedia({audio:{deviceId:$('micSelect').value?{exact:$('micSelect').value}:undefined,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+      micSource=ctx.createMediaStreamSource(micStream);micSource.connect(micGain);micSource.connect(monitorGain);
+      await refreshDevices();$('statusDot').classList.add('ready');$('statusText').textContent='마이크 연결됨';$('micConnect').textContent='다시 선택';
+    }catch(err){$('statusText').textContent=err.name==='NotAllowedError'?'마이크 권한을 허용해 주세요':'마이크를 찾지 못했어요';$('statusDot').classList.remove('ready');}
+  });
+  if(navigator.mediaDevices?.addEventListener) navigator.mediaDevices.addEventListener('devicechange',refreshDevices);
+  refreshDevices();
+  $('record').addEventListener('click',()=>{
+    if(youtubeMode){$('statusText').textContent='YouTube 영상은 앱에서 녹음할 수 없어요';return;}
+    if(recorder?.state==='recording'){recorder.stop();$('record').textContent='● 녹음 시작';$('record').classList.remove('recording');return;}
+    if(!ctx||!recordDest){$('statusText').textContent='반주 또는 마이크를 먼저 준비해 주세요';return;}
+    if(!micStream){$('statusText').textContent='녹음 전에 마이크를 연결해 주세요';return;}
+    const mime=['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t));
+    try{chunks=[];recorder=new MediaRecorder(recordDest.stream,mime?{mimeType:mime}:undefined);recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};recorder.onstop=()=>{if(recordUrl)URL.revokeObjectURL(recordUrl);recordUrl=URL.createObjectURL(new Blob(chunks,{type:recorder.mimeType||'audio/webm'}));const a=$('recordDownload');a.href=recordUrl;a.download=`${songTitle}-노래녹음.${recorder.mimeType.includes('ogg')?'ogg':'webm'}`;a.textContent='녹음 파일 저장 ↓';a.hidden=false;};recorder.start();$('record').textContent='■ 녹음 끝내기';$('record').classList.add('recording');}catch{$('statusText').textContent='이 브라우저는 오디오 녹음을 지원하지 않아요';}
+  });
+})();
+</script>
+</body>
+</html>

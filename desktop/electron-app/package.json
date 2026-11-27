@@ -1,0 +1,24 @@
+{
+  "name": "woori-home-karaoke",
+  "version": "1.0.1",
+  "description": "우리 집 노래방 Windows 앱",
+  "main": "main.js",
+  "author": "Woori Home Karaoke",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^38.2.0",
+    "electron-builder": "^26.0.12"
+  },
+    "build": {
+    "appId": "com.woori.homekaraoke",
+    "productName": "우리 집 노래방",
+    "directories": { "output": "dist" },
+    "files": ["main.js", "preload.js", "index.html"],
+    "extraResources": [{ "from": "build/ChromeHost.exe", "to": "ChromeHost.exe" }],
+    "win": { "target": ["portable"], "artifactName": "woori-home-karaoke.${ext}" }
+  }
+}
