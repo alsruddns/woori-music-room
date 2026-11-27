@@ -15,6 +15,8 @@ import uiautomation as automation
 from comtypes import COMError
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 GWL_STYLE = -16
@@ -32,10 +34,13 @@ SWP_HIDEWINDOW = 0x0080
 WM_CLOSE = 0x0010
 PM_REMOVE = 0x0001
 ADDRESS_FIELD_ID = "view_1012"
+TOOLBAR_ID = "view_1000"
+NAV_BUTTONS = {"back": "view_1001", "forward": "view_1002", "reload": "view_1003"}
+VK_LBUTTON = 0x01
 
 
-def bind(name, result_type, *argument_types):
-    function = getattr(user32, name)
+def bind(name, result_type, *argument_types, library=user32):
+    function = getattr(library, name)
     function.restype = result_type
     function.argtypes = argument_types
     return function
@@ -47,6 +52,20 @@ get_window_pid = bind("GetWindowThreadProcessId", wintypes.DWORD, wintypes.HWND,
 get_window_long = bind("GetWindowLongW", ctypes.c_long, wintypes.HWND, ctypes.c_int)
 set_window_long = bind("SetWindowLongW", ctypes.c_long, wintypes.HWND, ctypes.c_int, ctypes.c_long)
 set_parent = bind("SetParent", wintypes.HWND, wintypes.HWND, wintypes.HWND)
+get_window_rect = bind("GetWindowRect", wintypes.BOOL, wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+screen_to_client = bind("ScreenToClient", wintypes.BOOL, wintypes.HWND, ctypes.POINTER(wintypes.POINT))
+set_window_region = bind("SetWindowRgn", ctypes.c_int, wintypes.HWND, wintypes.HRGN, wintypes.BOOL)
+create_region = bind("CreateRectRgn", wintypes.HRGN, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, library=gdi32)
+delete_object = bind("DeleteObject", wintypes.BOOL, wintypes.HGDIOBJ, library=gdi32)
+get_foreground = bind("GetForegroundWindow", wintypes.HWND)
+get_cursor = bind("GetCursorPos", wintypes.BOOL, ctypes.POINTER(wintypes.POINT))
+window_from_point = bind("WindowFromPoint", wintypes.HWND, wintypes.POINT)
+is_child = bind("IsChild", wintypes.BOOL, wintypes.HWND, wintypes.HWND)
+mouse_state = bind("GetAsyncKeyState", ctypes.c_short, ctypes.c_int)
+get_focus = bind("GetFocus", wintypes.HWND)
+set_focus = bind("SetFocus", wintypes.HWND, wintypes.HWND)
+attach_input = bind("AttachThreadInput", wintypes.BOOL, wintypes.DWORD, wintypes.DWORD, wintypes.BOOL)
+current_thread = bind("GetCurrentThreadId", wintypes.DWORD, library=kernel32)
 set_window_pos = bind(
     "SetWindowPos", wintypes.BOOL, wintypes.HWND, wintypes.HWND,
     ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT,
@@ -112,15 +131,41 @@ def attach_chrome(hwnd, clip):
         raise ctypes.WinError(error)
 
 
-def layout(clip, hwnd, rect, *, frame_changed=False):
+def layout(parent, clip, hwnd, rect, chrome_top, *, show=True, frame_changed=False):
     scale = rect["scale"]
-    x, y = round(rect["x"] * scale), round(rect["y"] * scale)
+    origin = wintypes.POINT(rect["screenX"], rect["screenY"])
+    if not screen_to_client(parent, ctypes.byref(origin)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    x, y = origin.x + round(rect["x"] * scale), origin.y + round(rect["y"] * scale)
     width, height = max(1, round(rect["width"] * scale)), max(1, round(rect["height"] * scale))
-    flags = SWP_NOACTIVATE | SWP_SHOWWINDOW
-    if not set_window_pos(hwnd, None, 0, 0, width, height, flags | (SWP_FRAMECHANGED if frame_changed else 0)):
+    chrome_height = height + chrome_top
+    # DComp can draw past a child container's edge. Clip Chrome's own HWND
+    # as well, so toolbar pixels and clicks cannot land above the player.
+    region = create_region(0, chrome_top, width, chrome_height)
+    if not region:
         raise ctypes.WinError(ctypes.get_last_error())
-    if not set_window_pos(clip, None, x, y, width, height, flags):
+    if not set_window_region(hwnd, region, show):
+        delete_object(region)
         raise ctypes.WinError(ctypes.get_last_error())
+    flags = SWP_NOACTIVATE
+    if not set_window_pos(hwnd, None, 0, -chrome_top, width, chrome_height, flags | SWP_SHOWWINDOW | (SWP_FRAMECHANGED if frame_changed else 0)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not set_window_pos(clip, None, x, y, width, height, flags | (SWP_SHOWWINDOW if show else 0)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def toolbar_height(hwnd):
+    root = automation.ControlFromHandle(hwnd)
+    if root is None:
+        return None
+    toolbar = root.ToolBarControl(searchDepth=8, AutomationId=TOOLBAR_ID)
+    if not toolbar.Exists(0):
+        return None
+    window = wintypes.RECT()
+    if not get_window_rect(hwnd, ctypes.byref(window)):
+        return None
+    height = toolbar.BoundingRectangle.bottom - window.top
+    return height if 20 <= height <= 300 else None
 
 
 def address_field(hwnd):
@@ -134,6 +179,38 @@ def address_field(hwnd):
         ),
     )
     return address if address.Exists(0) else None
+
+
+def focus_browser(parent, hwnd):
+    # The Chrome and Electron UI threads are in different processes. Give
+    # Chrome native focus only while the karaoke window is in the foreground.
+    if get_foreground() != parent:
+        return False
+    thread = current_thread()
+    browser_thread = get_window_pid(hwnd, None)
+    if not attach_input(thread, browser_thread, True):
+        return False
+    try:
+        focused = get_focus()
+        if focused != hwnd and (not focused or not is_child(hwnd, focused)):
+            set_focus(hwnd)
+        focused = get_focus()
+        return bool(focused and (focused == hwnd or is_child(hwnd, focused)))
+    finally:
+        attach_input(thread, browser_thread, False)
+
+
+def focus_on_click(parent, hwnd, was_down):
+    if get_foreground() != parent:
+        return False
+    down = bool(mouse_state(VK_LBUTTON) & 0x8000)
+    if down and not was_down:
+        cursor = wintypes.POINT()
+        if get_cursor(ctypes.byref(cursor)):
+            target = window_from_point(cursor)
+            if target and (target == hwnd or is_child(hwnd, target)):
+                focus_browser(parent, hwnd)
+    return down
 
 
 def report_page(address, previous):
@@ -150,25 +227,29 @@ def report_page(address, previous):
     return None
 
 
-def control_browser(address, command, pid):
-    action = command["action"]
-    if address is None or not address.SetFocus():
+def invoke_navigation(hwnd, action):
+    root = automation.ControlFromHandle(hwnd)
+    if root is None:
         return False
-    focused = automation.GetFocusedControl()
-    if focused is None or focused.ProcessId != pid or not automation.ControlsAreSame(address, focused):
+    button = root.ButtonControl(searchDepth=9, AutomationId=NAV_BUTTONS[action])
+    if not button.Exists(0) or not button.IsEnabled:
         return False
-    if action == "navigate":
-        value = address.GetValuePattern()
-        if value is None or not value.SetValue(command["url"], waitTime=0):
-            return False
-        keys = "{Enter}"
-    else:
-        keys = {"back": "{Alt}{Left}", "forward": "{Alt}{Right}", "reload": "{F5}"}[action]
-    automation.SendKeys(keys, waitTime=0)
-    return True
+    invoke = button.GetInvokePattern()
+    return bool(invoke and invoke.Invoke(waitTime=0))
 
 
-def run_window(clip, hwnd, process):
+def start_hidden_chrome(chrome, profile, *args):
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = 0
+    return subprocess.Popen(
+        [str(chrome), f"--user-data-dir={profile}", "--window-position=-32000,-32000", *args],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW, startupinfo=startup,
+    )
+
+
+def run_window(parent, clip, hwnd, process, rect, chrome_top, chrome, profile):
     commands = Queue()
 
     def read_commands():
@@ -182,30 +263,55 @@ def run_window(clip, hwnd, process):
     message = wintypes.MSG()
     next_check = 0
     previous = None
+    mouse_down = False
+    pending = {}
     while process.poll() is None:
         while peek_message(ctypes.byref(message), None, 0, 0, PM_REMOVE):
             translate_message(ctypes.byref(message))
             dispatch_message(ctypes.byref(message))
+        mouse_down = focus_on_click(parent, hwnd, mouse_down)
+        for command_id, (launch, deadline) in list(pending.items()):
+            result = launch.poll()
+            if result is None and time.monotonic() < deadline:
+                continue
+            if result is None:
+                launch.terminate()
+            emit("", id=command_id, ok=result == 0)
+            del pending[command_id]
         if time.monotonic() >= next_check:
             next_check = time.monotonic() + 1.5
             try:
                 address = address_field(hwnd)
                 if address is not None:
                     previous = report_page(address, previous)
+                measured_top = toolbar_height(hwnd)
+                if measured_top is not None and measured_top != chrome_top:
+                    chrome_top = measured_top
+                    layout(parent, clip, hwnd, rect, chrome_top)
             except (COMError, OSError, LookupError, ValueError):
                 pass
         try:
-            command = commands.get(timeout=0.025)
+            command = commands.get(timeout=0.01)
         except Empty:
             continue
         if command["action"] == "quit":
             return
         if command["action"] == "resize":
-            layout(clip, hwnd, command)
+            chrome_top = round(chrome_top * command["scale"] / rect["scale"])
+            rect = command
+            layout(parent, clip, hwnd, rect, chrome_top)
         elif "id" in command:
             try:
-                ok = control_browser(address_field(hwnd), command, process.pid)
-            except (COMError, OSError, LookupError, ValueError):
+                if command["action"] == "navigate":
+                    # Chrome's existing profile process handles this URL in its
+                    # active tab, without needing keyboard focus or a new window.
+                    launch = start_hidden_chrome(chrome, profile, "--same-tab", command["url"])
+                    pending[command["id"]] = (launch, time.monotonic() + 3)
+                    continue
+                ok = invoke_navigation(hwnd, command["action"])
+            except (COMError, OSError, LookupError, ValueError) as error:
+                if os.environ.get("WOORI_CHROME_DIAGNOSTICS"):
+                    print(error, file=sys.stderr, flush=True)
                 ok = False
             emit("", id=command["id"], ok=ok)
 
@@ -227,12 +333,9 @@ def main():
     if not clip:
         raise ctypes.WinError(ctypes.get_last_error())
 
-    process = subprocess.Popen(
-        [str(chrome), f"--user-data-dir={profile}", "--no-first-run",
-         "--no-default-browser-check", "--disable-session-crashed-bubble",
-         "--new-window", "--window-position=-32000,-32000", "--window-size=500,500", url],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+    process = start_hidden_chrome(
+        chrome, profile, "--no-first-run", "--no-default-browser-check",
+        "--disable-session-crashed-bubble", "--new-window", "--window-size=500,500", url,
     )
     hwnd = None
     try:
@@ -246,9 +349,11 @@ def main():
             raise RuntimeError("Chrome 창을 찾지 못했습니다. 노래방 앱을 모두 닫은 뒤 다시 실행해 주세요.")
 
         attach_chrome(hwnd, clip)
-        layout(clip, hwnd, rect, frame_changed=True)
-        emit("Chrome을 연결했습니다. YouTube 로그인은 가운데 브라우저에서 진행하세요.", ready=True)
-        run_window(clip, hwnd, process)
+        chrome_top = round(88 * rect["scale"])
+        layout(parent, clip, hwnd, rect, chrome_top, show=False, frame_changed=True)
+        layout(parent, clip, hwnd, rect, chrome_top)
+        emit("Chrome을 연결했습니다. YouTube 로그인은 가운데 브라우저에서 진행하세요.", ready=True, pid=process.pid)
+        run_window(parent, clip, hwnd, process, rect, chrome_top, chrome, profile)
     finally:
         if hwnd:
             post_message(hwnd, WM_CLOSE, 0, 0)

@@ -5,10 +5,13 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { createInterface } = require('node:readline');
+const { installRecordings } = require('./recordings');
 
 let win, chromeHost, server;
 let browserReady = false;
+let browserPid = null;
 let library = { files: [], links: [] }, libraryFolder = '';
+let recordingsFolder = path.join(app.getPath('documents'), '우리 집 노래방', '녹음');
 let requestId = 0;
 const pendingCommands = new Map();
 const dataDir = path.join(app.getPath('userData'), 'library.json');
@@ -19,11 +22,14 @@ function loadLibrary() {
     const data = JSON.parse(fs.readFileSync(dataDir, 'utf8'));
     library = { files: data.files || data.items || [], links: data.links || [] };
     libraryFolder = data.folder || '';
+    if (typeof data.recordingsFolder === 'string' && path.isAbsolute(data.recordingsFolder)) {
+      recordingsFolder = data.recordingsFolder;
+    }
   } catch { library = { files: [], links: [] }; libraryFolder = ''; }
 }
 function saveLibrary() {
   fs.mkdirSync(path.dirname(dataDir), { recursive: true });
-  fs.writeFileSync(dataDir, JSON.stringify({ folder: libraryFolder, ...library }, null, 2), 'utf8');
+  fs.writeFileSync(dataDir, JSON.stringify({ folder: libraryFolder, recordingsFolder, ...library }, null, 2), 'utf8');
 }
 function libraryState() { return { folder: libraryFolder, files: library.files, links: library.links }; }
 function announceLibrary() { win?.webContents.send('library-changed', libraryState()); }
@@ -91,6 +97,12 @@ function hostCommand(command) {
 function chromeStatus(message) {
   win?.webContents.send('host-status', message);
 }
+const recordings = installRecordings({
+  getWindow: () => win,
+  getBrowserPid: () => browserPid,
+  getFolder: () => recordingsFolder,
+  setFolder: folder => { recordingsFolder = folder; saveLibrary(); },
+});
 function startChrome(rect) {
   const helperPath = app.isPackaged ? path.join(process.resourcesPath, 'ChromeHost.exe') : path.join(__dirname, 'build', 'ChromeHost.exe');
   if (!fs.existsSync(helperPath)) {
@@ -107,7 +119,11 @@ function startChrome(rect) {
   createInterface({ input: chromeHost.stdout, crlfDelay: Infinity }).on('line', line => {
     try {
       const info = JSON.parse(line);
-      if (info.ready) browserReady = true;
+      if (process.env.WOORI_CHROME_DIAGNOSTICS && info.message) console.log(info.message);
+      if (info.ready) {
+        browserReady = true;
+        browserPid = Number.isInteger(info.pid) ? info.pid : null;
+      }
       if (info.id) pendingCommands.get(info.id)?.(Boolean(info.ok));
       const url = info.url && safeYouTube(info.url);
       if (url && canonicalVideoUrl(url)) enrichAndSave(url).catch(console.error);
@@ -124,6 +140,7 @@ function startChrome(rect) {
   });
   chromeHost.on('close', () => {
     browserReady = false;
+    browserPid = null;
     for (const finish of pendingCommands.values()) finish(false);
     chromeHost = null;
     if (!failureReported) chromeStatus('Chrome 연결이 종료되었습니다. 노래방 앱을 다시 실행해 주세요.');
@@ -180,7 +197,10 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1600, height: 940, minWidth: 1120, minHeight: 700,
     backgroundColor: '#111214', title: '우리 집 노래방',
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'), contextIsolation: true,
+      nodeIntegration: false, backgroundThrottling: false,
+    }
   });
   installKoreanMenu();
   const localOrigin = `http://127.0.0.1:${server.address().port}/`;
@@ -192,21 +212,44 @@ function createWindow() {
   win.loadURL(localOrigin);
   win.on('resize', () => win.webContents.send('layout-needed'));
   win.on('move', () => win.webContents.send('layout-needed'));
-  win.on('close', () => hostCommand({ action: 'quit' }));
+  win.on('close', event => {
+    if (recordings.isRecording()) {
+      event.preventDefault();
+      chromeStatus('녹음을 끝내 저장한 뒤 노래방을 닫아 주세요.');
+      return;
+    }
+    hostCommand({ action: 'quit' });
+  });
+  win.webContents.on('render-process-gone', () => recordings.abort());
   win.on('closed', () => { win = null; });
 }
 function startServer() {
-  server = http.createServer((req, res) => {
-    if (req.url === '/' || req.url === '/index.html') {
-      const html = fs.readFileSync(path.join(__dirname, 'index.html'));
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(html); return;
+  const assets = new Map([
+    ['/', 'index.html'], ['/index.html', 'index.html'],
+    ['/audio.js', 'audio.js'], ['/backing-worklet.js', 'backing-worklet.js'],
+    ['/recording-panel.js', 'recording-panel.js'],
+  ]);
+  server = http.createServer(async (req, res) => {
+    const asset = assets.get(req.url);
+    if (asset) {
+      const body = fs.readFileSync(path.join(__dirname, asset));
+      const mime = asset.endsWith('.js') ? 'text/javascript' : 'text/html';
+      res.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8`, 'Cache-Control': 'no-store' });
+      res.end(body); return;
     }
+    if (await recordings.serve(req, res)) return;
     res.writeHead(404); res.end('Not found');
   });
   server.listen(0, '127.0.0.1');
 }
+if (!app.requestSingleInstanceLock()) app.quit();
+else app.on('second-instance', () => {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
 app.whenReady().then(() => {
+  if (!app.hasSingleInstanceLock()) return;
   loadLibrary(); startServer(); server.on('listening', createWindow);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
@@ -257,6 +300,9 @@ ipcMain.on('layout:video', (event, rect) => {
   if (event.sender !== win?.webContents || !rect || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key]))) return;
   if (rect.width < 1 || rect.height < 1) return;
   const scale = screen.getDisplayMatching(win.getBounds()).scaleFactor * win.webContents.getZoomFactor();
-  if (!hostCommand({ action: 'resize', ...rect, scale })) startChrome({ ...rect, scale });
+  const content = win.getContentBounds();
+  const origin = screen.dipToScreenPoint({ x: content.x, y: content.y });
+  const bounds = { ...rect, scale, screenX: origin.x, screenY: origin.y };
+  if (!hostCommand({ action: 'resize', ...bounds })) startChrome(bounds);
 });
 ipcMain.on('chrome:close', () => hostCommand({ action: 'quit' }));

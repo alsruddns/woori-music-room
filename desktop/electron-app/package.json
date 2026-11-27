@@ -1,6 +1,6 @@
 {
   "name": "woori-home-karaoke",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "우리 집 노래방 Windows 앱",
   "main": "main.js",
   "author": "Woori Home Karaoke",
@@ -17,8 +17,11 @@
     "appId": "com.woori.homekaraoke",
     "productName": "우리 집 노래방",
     "directories": { "output": "dist" },
-    "files": ["main.js", "preload.js", "index.html"],
-    "extraResources": [{ "from": "build/ChromeHost.exe", "to": "ChromeHost.exe" }],
+    "files": ["main.js", "preload.js", "index.html", "recordings.js", "audio.js", "backing-worklet.js", "recording-panel.js"],
+    "extraResources": [
+      { "from": "build/ChromeHost.exe", "to": "ChromeHost.exe" },
+      { "from": "build/BackingCapture.exe", "to": "BackingCapture.exe" }
+    ],
     "win": { "target": ["portable"], "artifactName": "woori-home-karaoke.${ext}" }
   }
 }

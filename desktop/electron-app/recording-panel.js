@@ -1,0 +1,241 @@
+(() => {
+  const $ = id => document.getElementById(id);
+  const api = window.woori.recordings;
+  const audio = window.karaokeAudio;
+  const button = $('recordButton');
+  const player = $('recordingPlayer');
+  const formatter = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
+
+  let library = { files: [], folder: '' };
+  let selected = '';
+  let playing = '';
+  let phase = 'idle';
+  let capture = null;
+  let timer;
+
+  async function value(request) {
+    const result = await request;
+    if (!result.ok) throw new Error(result.error);
+    return result.value;
+  }
+
+  function status(message, error = false) {
+    $('appStatus').textContent = message;
+    $('appStatus').classList.toggle('error', error);
+  }
+
+  function stopPlayback() {
+    if (!playing) return;
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+    player.classList.add('hidden');
+    playing = '';
+  }
+
+  function showList(next) {
+    library = next;
+    if (!library.files.some(file => file.name === selected)) selected = '';
+    $('recordingFolder').textContent = library.folder;
+    $('recordingFolder').title = library.folder;
+    $('recordEmpty').classList.toggle('hidden', library.files.length > 0);
+    $('renameRecording').disabled = !selected;
+    $('trashRecording').disabled = !selected;
+    $('recordingList').replaceChildren(...library.files.map(file => {
+      const item = document.createElement('li');
+      const play = document.createElement('button');
+      play.type = 'button';
+      play.className = 'recording-item';
+      play.classList.toggle('active', file.name === selected);
+      play.textContent = file.name.replace(/\.webm$/i, '');
+      play.title = file.name;
+      const time = document.createElement('small');
+      time.textContent = formatter.format(new Date(file.modifiedAt));
+      play.append(time);
+      item.append(play);
+      play.addEventListener('click', () => playRecording(file.name));
+      return item;
+    }));
+  }
+
+  async function playRecording(name) {
+    try {
+      if (phase !== 'idle') throw new Error('녹음을 끝낸 뒤 녹음 파일을 재생해 주세요.');
+      const src = await value(api.playback(name));
+      selected = playing = name;
+      for (const entry of $('recordingList').querySelectorAll('.recording-item')) {
+        entry.classList.toggle('active', entry.title === name);
+      }
+      $('renameRecording').disabled = $('trashRecording').disabled = false;
+      $('recordNameForm').classList.add('hidden');
+      player.src = src;
+      player.classList.remove('hidden');
+      await player.play();
+      status(`녹음 재생 · ${name}`);
+    } catch (error) {
+      status(error.message, true);
+    }
+  }
+
+  function switchTab(showRecordings) {
+    $('recordingLibrary').classList.toggle('hidden', !showRecordings);
+    $('songLibrary').classList.toggle('hidden', showRecordings);
+    $('recordingTab').classList.toggle('active', showRecordings);
+    if (showRecordings) {
+      $('linkTab').classList.remove('active');
+      $('fileTab').classList.remove('active');
+    }
+  }
+
+  $('recordingTab').addEventListener('click', async () => {
+    switchTab(true);
+    try { showList(await value(api.list())); } catch (error) { status(error.message, true); }
+  });
+  $('linkTab').addEventListener('click', () => switchTab(false));
+  $('fileTab').addEventListener('click', () => switchTab(false));
+
+  $('chooseRecordingFolder').addEventListener('click', async () => {
+    try {
+      const next = await value(api.chooseFolder());
+      if (next.folder !== library.folder) {
+        selected = '';
+        stopPlayback();
+        $('recordNameForm').classList.add('hidden');
+      }
+      showList(next);
+    } catch (error) {
+      status(error.message, true);
+    }
+  });
+
+  $('renameRecording').addEventListener('click', () => {
+    if (!selected) return;
+    $('recordNameForm').classList.remove('hidden');
+    $('recordName').value = selected.replace(/\.webm$/i, '');
+    $('recordName').select();
+  });
+  $('cancelRecordName').addEventListener('click', () => $('recordNameForm').classList.add('hidden'));
+  $('recordNameForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      if (selected === playing) stopPlayback();
+      const changed = await value(api.rename(selected, $('recordName').value));
+      selected = changed.name;
+      showList(changed.library);
+      $('recordNameForm').classList.add('hidden');
+      status(`녹음 이름을 변경했습니다 · ${changed.name}`);
+    } catch (error) {
+      status(error.message, true);
+    }
+  });
+
+  $('trashRecording').addEventListener('click', async () => {
+    try {
+      if (selected === playing) stopPlayback();
+      const result = await value(api.trash(selected));
+      if (result.removed) {
+        selected = '';
+        $('recordNameForm').classList.add('hidden');
+        status('녹음을 휴지통으로 보냈습니다.');
+      }
+      showList(result.library);
+    } catch (error) {
+      status(error.message, true);
+    }
+  });
+
+  function setPhase(next) {
+    phase = next;
+    button.disabled = next === 'starting' || next === 'stopping';
+    $('chooseRecordingFolder').disabled = next !== 'idle';
+    button.classList.toggle('recording', next === 'recording');
+    button.textContent = {
+      idle: '● 녹음 시작', starting: '녹음 준비 중', recording: '■ 녹음 종료 및 저장', stopping: '저장 중',
+    }[next];
+  }
+
+  function stopRecording(reason = '') {
+    if (phase !== 'recording' || !capture) return;
+    setPhase('stopping');
+    capture.note = reason;
+    clearInterval(timer);
+    capture.recorder.stop();
+  }
+
+  async function saveRecording(current) {
+    try {
+      await current.writes;
+      const completed = await value(api.finish(true));
+      if (!completed.name) throw current.failure || new Error('저장할 녹음 데이터가 없습니다.');
+      selected = completed.name;
+      showList(completed.library);
+      switchTab(true);
+      const note = current.note || (completed.partial ? '저장 오류 전에 기록된 구간을 저장했습니다.' : '');
+      $('recordSummary').textContent = note || '녹음을 저장했습니다.';
+      status(`저장 완료 · ${completed.name}`, Boolean(note));
+    } catch (error) {
+      await api.finish(false);
+      $('recordSummary').textContent = error.message;
+      status(error.message, true);
+    } finally {
+      current.mix.close();
+      capture = null;
+      setPhase('idle');
+    }
+  }
+
+  async function startRecording() {
+    setPhase('starting');
+    let mix;
+    let started = false;
+    try {
+      if (!audio.hasMic() && !await audio.connect()) throw new Error('마이크를 먼저 연결해 주세요.');
+      stopPlayback();
+      mix = await audio.createRecordingMix();
+      const recorder = new MediaRecorder(mix.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 160000 });
+      const current = capture = { recorder, mix, writes: Promise.resolve(), note: '', failure: null };
+      recorder.addEventListener('dataavailable', ({ data }) => {
+        if (!data.size || current.failure) return;
+        current.writes = current.writes.then(async () => {
+          await value(api.write(await data.arrayBuffer()));
+        }).catch(error => {
+          current.failure = error;
+          stopRecording();
+        });
+      });
+      recorder.addEventListener('stop', () => saveRecording(current), { once: true });
+      recorder.addEventListener('error', () => {
+        current.note = '녹음이 중단되어 녹음된 구간만 저장했습니다.';
+        if (recorder.state === 'recording') stopRecording(current.note);
+      }, { once: true });
+      await value(api.start());
+      started = true;
+      recorder.start(1000);
+      setPhase('recording');
+      const start = performance.now();
+      $('recordTime').value = '00:00';
+      timer = setInterval(() => {
+        const seconds = Math.floor((performance.now() - start) / 1000);
+        const pair = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0'));
+        $('recordTime').value = pair.join(':');
+      }, 200);
+      $('recordSummary').textContent = '유튜브 반주와 마이크를 녹음 중입니다.';
+      status('녹음 중');
+    } catch (error) {
+      if (started) await api.finish(false);
+      mix?.close();
+      capture = null;
+      setPhase('idle');
+      $('recordSummary').textContent = error.message;
+      status(error.message, true);
+    }
+  }
+
+  button.addEventListener('click', () => {
+    if (phase === 'idle') startRecording();
+    else if (phase === 'recording') stopRecording();
+  });
+  api.onBacking(data => capture?.mix.write(data));
+  api.onBackingEnded(() => stopRecording('반주 연결이 끊겨 녹음된 구간만 저장했습니다.'));
+  document.addEventListener('mic-lost', () => stopRecording('마이크 연결이 끊겨 녹음된 구간만 저장했습니다.'));
+})();
