@@ -52,7 +52,9 @@
         <p class="label" style="margin-top:14px">헤드폰 모니터 출력</p><select id="outputSelect" style="width:100%" aria-label="헤드폰 모니터 출력"><option value="">Windows 기본 출력</option></select>
         <label class="check"><input id="monitor" type="checkbox" checked><span>내 목소리를 헤드폰으로 듣기</span></label>
         <label class="check"><input id="monitorEffects" type="checkbox"><span>에코·리버브만 헤드폰으로 듣기</span></label>
-        <p class="hint">Windows 소리 출력은 Scarlett Solo, 앱 출력은 ‘Windows 기본 출력’으로 두세요. Scarlett의 Direct Monitor를 켜고 싶다면 앱에서 ‘에코·리버브만 듣기’를 선택하세요.</p></section>
+        <label class="hint" for="effectLevel">헤드폰 효과 신호</label><meter id="effectLevel" min="0" max="1" value="0" style="display:block;width:100%"></meter>
+        <p class="hint" id="monitorStatus" aria-live="polite">마이크를 연결해 주세요.</p>
+        <p class="hint">Direct Monitor를 켜고 노래할 땐 ‘에코·리버브만 헤드폰으로 듣기’를 선택하세요. 효과 신호가 움직이는데 들리지 않으면 앱에서 Scarlett Solo 출력을 직접 선택해 보세요.</p></section>
       <section class="card"><p class="label">보컬 조절</p>
         <div class="control"><div class="control-head"><label for="gain">마이크 음량</label><output id="gainValue" for="gain">100%</output></div><input id="gain" type="range" min="0" max="200" step="1" value="100"></div>
         <div class="control"><div class="control-head"><label for="echo">에코</label><output id="echoValue" for="echo">25%</output></div><input id="echo" type="range" min="0" max="200" step="1" value="25"></div>

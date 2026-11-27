@@ -67,7 +67,7 @@
     meter.fftSize = 512;
     const dry = context.createGain();
     const delay = context.createDelay(0.5);
-    delay.delayTime.value = 0.264;
+    delay.delayTime.value = 0.285;
     const echoDamping = context.createBiquadFilter();
     echoDamping.type = 'lowpass';
     echoDamping.frequency.value = 3600;
@@ -100,40 +100,51 @@
       if (name === 'gain') change(dry.gain, amount, smooth);
       if (name === 'echo') {
         change(echo.gain, 0.40 * amount, smooth);
-        change(feedback.gain, 0.22 + 0.11 * amount, smooth);
+        change(feedback.gain, 0.22 + 0.19 * amount, smooth);
       }
       if (name === 'reverb') change(reverb.gain, 0.90 * amount, smooth);
     }
     set('gain', 100, false);
     set('echo', 25, false);
     set('reverb', 20, false);
-    return { input, meter, output, effects, set };
+    return { input, meter, dry, output, effects, echo, set };
   }
 
   function connectMonitoring(context, vocal, target) {
-    const full = context.createGain();
+    const dry = context.createGain();
     const effects = context.createGain();
-    full.gain.value = effects.gain.value = 0;
-    vocal.output.connect(softPeak(context, 0.92)).connect(full).connect(target);
-    vocal.effects.connect(softPeak(context, 0.92)).connect(effects).connect(target);
-    return (mode, smooth = true) => {
-      for (const [name, bus] of [['full', full], ['effects', effects]]) {
-        const volume = Number(name === mode);
-        if (smooth) bus.gain.setTargetAtTime(volume, context.currentTime, 0.02);
-        else bus.gain.value = volume;
-      }
+    const echoPresence = context.createGain();
+    const meter = context.createAnalyser();
+    const output = softPeak(context, 0.92);
+    meter.fftSize = 2048;
+    echoPresence.gain.value = 0.75;
+    dry.gain.value = effects.gain.value = 0;
+    vocal.dry.connect(dry).connect(output);
+    vocal.effects.connect(effects);
+    vocal.echo.connect(echoPresence).connect(effects);
+    effects.connect(meter).connect(output);
+    output.connect(target);
+    return {
+      meter,
+      set(mode, smooth = true) {
+        for (const [bus, enabled] of [[dry, mode === 'full'], [effects, mode !== 'off']]) {
+          if (smooth) bus.gain.setTargetAtTime(Number(enabled), context.currentTime, 0.02);
+          else bus.gain.value = Number(enabled);
+        }
+      },
     };
   }
 
   function connectRecordingMix(context, backing, vocal, target) {
     const backingGain = context.createGain();
     backingGain.gain.value = 0.62;
+    backing.connect(backingGain).connect(target);
+    if (!vocal) return () => backingGain.disconnect();
     const vocalDelay = context.createDelay(0.3);
     vocalDelay.delayTime.value = 0.06;
     const vocalGain = context.createGain();
     vocalGain.gain.value = 0.82;
     const vocalPeak = softPeak(context, 0.37);
-    backing.connect(backingGain).connect(target);
     vocal.connect(vocalDelay).connect(vocalGain).connect(vocalPeak).connect(target);
     return () => {
       vocal.disconnect(vocalDelay);
@@ -141,8 +152,13 @@
     };
   }
 
+  function recordingVoice(vocal, captureMode, monitorMode, sameOutput) {
+    if (captureMode !== 'output' || !sameOutput || monitorMode === 'off') return vocal.output;
+    return monitorMode === 'effects' ? vocal.dry : null;
+  }
+
   window.karaokeVocal = {
-    createGraph, connectMonitoring, connectRecordingMix,
+    createGraph, connectMonitoring, connectRecordingMix, recordingVoice,
     isLoopback: name => loopbackName.test(name || ''),
   };
 })();

@@ -3,7 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-// Windows application loopback: capture this karaoke session's Chrome process tree.
+// Capture Chrome on Windows 11 or the default playback endpoint on Windows 10.
 public static class BackingCapture
 {
     private const int SampleRate = 44100;
@@ -11,17 +11,20 @@ public static class BackingCapture
     private const uint Loopback = 0x00020000;
     private const uint EventCallback = 0x00040000;
     private const uint Silent = 0x2;
+    private static readonly Guid PcmSubtype = new Guid("00000001-0000-0010-8000-00aa00389b71");
+    private static readonly Guid FloatSubtype = new Guid("00000003-0000-0010-8000-00aa00389b71");
 
     [MTAThread]
     private static int Main(string[] args)
     {
-        uint pid;
-        if (args.Length != 1 || !uint.TryParse(args[0], out pid) || pid == 0)
+        uint pid = 0;
+        if (args.Length != 1 || (args[0] != "output" && (!uint.TryParse(args[0], out pid) || pid == 0)))
             return 2;
 
         try
         {
-            Capture(pid);
+            if (pid == 0) CaptureOutput();
+            else CaptureProcess(pid);
             return 0;
         }
         catch (IOException)
@@ -35,12 +38,9 @@ public static class BackingCapture
         }
     }
 
-    private static void Capture(uint pid)
+    private static void CaptureProcess(uint pid)
     {
         using (var activation = new ActivationHandler())
-        using (var sampleReady = new AutoResetEvent(false))
-        using (var stop = new ManualResetEvent(false))
-        using (Stream output = Console.OpenStandardOutput())
         {
             var parameters = new ActivationParams { Type = 1, TargetProcessId = pid };
             var blob = new PropertyVariant
@@ -72,8 +72,50 @@ public static class BackingCapture
                 AverageBytesPerSecond = SampleRate * BytesPerFrame,
                 BlockAlign = BytesPerFrame, BitsPerSample = 16
             };
-            Check(client.Initialize(0, Loopback | EventCallback, 200000, 0, ref format, IntPtr.Zero));
-            Check(client.SetEventHandle(sampleReady.SafeWaitHandle.DangerousGetHandle()));
+            IntPtr address = Marshal.AllocCoTaskMem(Marshal.SizeOf(typeof(WaveFormat)));
+            try
+            {
+                Marshal.StructureToPtr(format, address, false);
+                Capture(client, address, true);
+            }
+            finally { Marshal.FreeCoTaskMem(address); }
+        }
+    }
+
+    private static void CaptureOutput()
+    {
+        var enumerator = (IDeviceEnumerator)new DeviceEnumerator();
+        IDevice endpoint;
+        Check(enumerator.GetDefaultAudioEndpoint(0, 0, out endpoint)); // eRender, eConsole
+        Guid audioId = typeof(IAudioClient).GUID;
+        object instance;
+        Check(endpoint.Activate(ref audioId, 23, IntPtr.Zero, out instance)); // CLSCTX_ALL
+        var client = (IAudioClient)instance;
+        IntPtr format;
+        Check(client.GetMixFormat(out format));
+        try { Capture(client, format, false); }
+        finally { Marshal.FreeCoTaskMem(format); }
+    }
+
+    private static void Capture(IAudioClient client, IntPtr address, bool process)
+    {
+        var format = (WaveFormat)Marshal.PtrToStructure(address, typeof(WaveFormat));
+        Guid subtype = format.FormatTag == 0xfffe && format.ExtraSize >= 22
+            ? (Guid)Marshal.PtrToStructure(IntPtr.Add(address, 24), typeof(Guid))
+            : format.FormatTag == 3 ? FloatSubtype : format.FormatTag == 1 ? PcmSubtype : Guid.Empty;
+        int sampleBytes = format.BitsPerSample / 8;
+        bool floating = subtype == FloatSubtype && sampleBytes == 4;
+        bool integer = subtype == PcmSubtype && sampleBytes >= 2 && sampleBytes <= 4;
+        if ((!floating && !integer) || format.Channels == 0 || format.BlockAlign < format.Channels * sampleBytes
+            || format.SamplesPerSecond < 8000 || format.SamplesPerSecond > 384000)
+            throw new NotSupportedException("Unsupported Windows playback format.");
+        bool stereoPcm = integer && sampleBytes == 2 && format.Channels == 2 && format.BlockAlign == 4;
+        using (var sampleReady = new AutoResetEvent(false))
+        using (var stop = new ManualResetEvent(false))
+        using (Stream output = Console.OpenStandardOutput())
+        {
+            Check(client.Initialize(0, Loopback | (process ? EventCallback : 0), 200000, 0, address, IntPtr.Zero));
+            if (process) Check(client.SetEventHandle(sampleReady.SafeWaitHandle.DangerousGetHandle()));
             Guid captureId = typeof(IAudioCaptureClient).GUID;
             object captureObject;
             Check(client.GetService(ref captureId, out captureObject));
@@ -81,12 +123,13 @@ public static class BackingCapture
             new Thread(() => { try { Console.Read(); } finally { stop.Set(); } }) { IsBackground = true }.Start();
 
             Check(client.Start());
-            Console.Error.WriteLine("READY");
+            Console.Error.WriteLine("READY " + format.SamplesPerSecond);
             try
             {
                 var events = new WaitHandle[] { stop, sampleReady };
                 var bytes = new byte[8192];
-                while (WaitHandle.WaitAny(events, 100) != 0)
+                var source = new byte[8192];
+                while (WaitHandle.WaitAny(events, process ? 100 : 10) != 0)
                 {
                     uint packet;
                     Check(capture.GetNextPacketSize(out packet));
@@ -103,8 +146,25 @@ public static class BackingCapture
                                 bytes = new byte[length];
                             if ((flags & Silent) != 0)
                                 Array.Clear(bytes, 0, length);
-                            else
+                            else if (stereoPcm)
                                 Marshal.Copy(data, bytes, 0, length);
+                            else
+                            {
+                                int sourceLength = checked((int)frames * format.BlockAlign);
+                                if (source.Length < sourceLength) source = new byte[sourceLength];
+                                Marshal.Copy(data, source, 0, sourceLength);
+                                for (int i = 0; i < (int)frames; i++)
+                                {
+                                    int from = i * format.BlockAlign;
+                                    short left = ReadSample(source, from, sampleBytes, floating);
+                                    short right = format.Channels > 1 ? ReadSample(source, from + sampleBytes, sampleBytes, floating) : left;
+                                    int to = i * BytesPerFrame;
+                                    bytes[to] = (byte)left;
+                                    bytes[to + 1] = (byte)(left >> 8);
+                                    bytes[to + 2] = (byte)right;
+                                    bytes[to + 3] = (byte)(right >> 8);
+                                }
+                            }
                         }
                         finally
                         {
@@ -120,6 +180,19 @@ public static class BackingCapture
                 client.Stop();
             }
         }
+    }
+
+    private static short ReadSample(byte[] data, int i, int bytes, bool floating)
+    {
+        if (floating)
+        {
+            float sample = BitConverter.ToSingle(data, i);
+            if (float.IsNaN(sample)) return 0;
+            return (short)(Math.Max(-1f, Math.Min(1f, sample)) * 32767f);
+        }
+        if (bytes == 2) return BitConverter.ToInt16(data, i);
+        if (bytes == 3) return (short)(data[i + 1] | data[i + 2] << 8);
+        return (short)(BitConverter.ToInt32(data, i) >> 16);
     }
 
     private static void Check(int result)
@@ -150,6 +223,22 @@ public static class BackingCapture
         public ushort FormatTag, Channels;
         public uint SamplesPerSecond, AverageBytesPerSecond;
         public ushort BlockAlign, BitsPerSample, ExtraSize;
+    }
+
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    private class DeviceEnumerator { }
+
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDeviceEnumerator
+    {
+        [PreserveSig] int EnumAudioEndpoints(int flow, uint mask, out IntPtr devices);
+        [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice endpoint);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDevice
+    {
+        [PreserveSig] int Activate(ref Guid iid, uint context, IntPtr parameters, [MarshalAs(UnmanagedType.IUnknown)] out object client);
     }
 
     [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -195,7 +284,7 @@ public static class BackingCapture
     [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IAudioClient
     {
-        [PreserveSig] int Initialize(int shareMode, uint flags, long duration, long periodicity, ref WaveFormat format, IntPtr session);
+        [PreserveSig] int Initialize(int shareMode, uint flags, long duration, long periodicity, IntPtr format, IntPtr session);
         [PreserveSig] int GetBufferSize(out uint frames);
         [PreserveSig] int GetStreamLatency(out long time);
         [PreserveSig] int GetCurrentPadding(out uint frames);

@@ -142,9 +142,7 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
     if (active) throw new Error('이미 녹음이 진행 중입니다.');
     const pid = getBrowserPid();
     if (!pid) throw new Error('가운데 유튜브가 열린 뒤 녹음을 시작해 주세요.');
-    if (Number(process.getSystemVersion().split('.')[2]) < 20348) {
-      throw new Error('유튜브와 마이크를 함께 녹음하려면 Windows 11이 필요합니다.');
-    }
+    const mode = Number(process.getSystemVersion().split('.')[2]) >= 20348 ? 'process' : 'output';
     const folder = getFolder();
     const temp = path.join(folder, `.recording-${randomUUID()}.part`);
     const state = active = { folder, temp, writes: Promise.resolve(), bytes: 0, ready: false };
@@ -152,7 +150,9 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
       await fs.mkdir(folder, { recursive: true });
       state.file = await fs.open(temp, 'wx');
       const filename = path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, 'build'), 'BackingCapture.exe');
-      const child = state.child = spawn(filename, [String(pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = state.child = spawn(filename, [mode === 'process' ? String(pid) : 'output'], {
+        windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      });
       child.stdin.on('error', () => {});
       let carry = Buffer.alloc(0);
       child.stdout.on('data', bytes => {
@@ -162,27 +162,31 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
         carry = buffer.subarray(wholeFrames);
         if (wholeFrames) notify('backing', Uint8Array.from(buffer.subarray(0, wholeFrames)));
       });
-      await new Promise((resolve, reject) => {
+      const sampleRate = await new Promise((resolve, reject) => {
         const fail = error => {
           clearTimeout(timeout);
           reject(error);
         };
         const timeout = setTimeout(() => fail(new Error('반주 연결 시간이 초과됐습니다.')), 6000);
         createInterface({ input: child.stderr }).on('line', line => {
-          if (line === 'READY') {
+          const ready = /^READY (\d+)$/.exec(line);
+          if (ready && Number(ready[1]) >= 8000 && Number(ready[1]) <= 384000) {
             clearTimeout(timeout);
             state.ready = true;
-            resolve();
+            resolve(Number(ready[1]));
           } else {
             console.error('[BackingCapture]', line);
           }
         });
         child.once('error', () => fail(new Error('녹음 도우미를 시작할 수 없습니다.')));
         child.once('close', () => {
-          if (!state.ready) fail(new Error('Windows에서 유튜브 반주를 가져오지 못했습니다.'));
+          if (!state.ready) fail(new Error(mode === 'process'
+            ? 'Windows에서 유튜브 반주를 가져오지 못했습니다.'
+            : 'Windows 기본 출력의 소리를 가져오지 못했습니다. 활성 출력 장치를 확인해 주세요.'));
           else if (!state.finish) notify('backing-ended', null);
         });
       });
+      return { mode, sampleRate };
     } catch (error) {
       if (state.file) await finish(state, false);
       else if (active === state) active = null;

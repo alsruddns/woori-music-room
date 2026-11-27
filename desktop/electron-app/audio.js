@@ -1,8 +1,8 @@
 (() => {
   const $ = id => document.getElementById(id);
-  const { createGraph, connectMonitoring, connectRecordingMix, isLoopback } = window.karaokeVocal;
+  const { createGraph, connectMonitoring, connectRecordingMix, recordingVoice, isLoopback } = window.karaokeVocal;
   const controls = ['gain', 'echo', 'reverb'];
-  let context, stream, source, vocal, setMonitor, modulePromise, meterTimer;
+  let context, stream, source, vocal, monitor, modulePromise, meterTimer;
 
   function monitorMode() {
     if ($('monitorEffects').checked) return 'effects';
@@ -13,24 +13,50 @@
     if (context) return;
     context = new AudioContext({ latencyHint: 'interactive' });
     vocal = createGraph(context);
-    setMonitor = connectMonitoring(context, vocal, context.destination);
+    monitor = connectMonitoring(context, vocal, context.destination);
     for (const name of controls) vocal.set(name, $(name).value, false);
-    setMonitor(monitorMode(), false);
+    monitor.set(monitorMode(), false);
+    context.addEventListener('statechange', updateMonitoringStatus);
   }
 
   function stopMeter() {
     clearInterval(meterTimer);
     $('micLevel').value = 0;
+    $('effectLevel').value = 0;
+  }
+
+  function readLevel(analyser, samples) {
+    analyser.getFloatTimeDomainData(samples);
+    const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
+    return Math.min(1, Math.max(0, 1 + Math.log10(rms || 1e-6) / 3));
   }
 
   function startMeter() {
     stopMeter();
     const samples = new Float32Array(vocal.meter.fftSize);
+    const effectSamples = new Float32Array(monitor.meter.fftSize);
     meterTimer = setInterval(() => {
-      vocal.meter.getFloatTimeDomainData(samples);
-      const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
-      $('micLevel').value = Math.min(1, Math.max(0, 1 + Math.log10(rms || 1e-6) / 3));
+      $('micLevel').value = readLevel(vocal.meter, samples);
+      $('effectLevel').value = readLevel(monitor.meter, effectSamples);
     }, 80);
+  }
+
+  function updateMonitoringStatus() {
+    const mode = monitorMode();
+    let message = '앱의 헤드폰 모니터링이 꺼져 있습니다.';
+    if (mode !== 'off') {
+      if (!hasMic()) message = '마이크를 연결해 주세요.';
+      else if (context?.state !== 'running') message = '모니터링이 중지됐습니다. 옵션을 다시 켜 주세요.';
+      else message = mode === 'effects' ? '헤드폰에 에코·리버브를 보내고 있습니다.' : '헤드폰에 목소리와 효과를 보내고 있습니다.';
+    }
+    $('monitorStatus').textContent = message;
+  }
+
+  async function applyOutput() {
+    const device = $('outputSelect').value;
+    if ((context.sinkId || '') === device) return;
+    if (!context.setSinkId) throw new Error('Windows 기본 출력을 사용해 주세요.');
+    await context.setSinkId(device);
   }
 
   function preferredMic(devices) {
@@ -94,6 +120,7 @@
         $('permission').textContent = '마이크 연결이 끊겼습니다.';
         $('stateText').textContent = '마이크 연결 대기';
         $('dot').classList.remove('on');
+        updateMonitoringStatus();
         document.dispatchEvent(new Event('mic-lost'));
       }, { once: true });
       source = context.createMediaStreamSource(stream);
@@ -104,6 +131,12 @@
       $('permission').textContent = track.label ? `입력 · ${track.label}` : '마이크 연결됨';
       $('stateText').textContent = '마이크 효과 준비됨';
       $('dot').classList.add('on');
+      try {
+        await applyOutput();
+        updateMonitoringStatus();
+      } catch {
+        $('monitorStatus').textContent = '헤드폰 출력을 열지 못했습니다. Scarlett Solo 또는 Windows 기본 출력을 선택해 주세요.';
+      }
       document.dispatchEvent(new Event('mic-ready'));
       return true;
     } catch (error) {
@@ -118,7 +151,16 @@
 
   const hasMic = () => Boolean(stream?.getAudioTracks().some(track => track.readyState === 'live'));
 
-  async function createRecordingMix() {
+  async function monitorUsesDefaultOutput() {
+    const sink = context.sinkId;
+    if (!sink || sink === 'default') return true;
+    const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    const active = devices.find(device => device.kind === 'audiooutput' && device.deviceId === sink);
+    const system = devices.find(device => device.kind === 'audiooutput' && device.deviceId === 'default');
+    return Boolean(active?.label && system?.label.replace(/^.*?\s[-–—]\s/, '') === active.label);
+  }
+
+  async function createRecordingMix(config) {
     if (!hasMic()) throw new Error('마이크를 먼저 연결해 주세요.');
     await context.resume();
     try {
@@ -130,9 +172,17 @@
     }
     const backing = new AudioWorkletNode(context, 'chrome-backing', {
       numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
+      processorOptions: { sampleRate: config.sampleRate },
     });
     const output = context.createMediaStreamDestination();
-    const disconnect = connectRecordingMix(context, backing, vocal.output, output);
+    const compatibility = config.mode === 'output';
+    const sameOutput = compatibility && await monitorUsesDefaultOutput();
+    const voice = recordingVoice(vocal, config.mode, monitorMode(), sameOutput);
+    const disconnect = connectRecordingMix(context, backing, voice, output);
+    // The Windows 10 recording may already include the monitored signal.
+    // Keep its routing stable until the user stops recording.
+    const locked = compatibility ? ['monitor', 'monitorEffects', 'outputSelect'] : [];
+    for (const name of locked) $(name).disabled = true;
 
     return {
       stream: output.stream,
@@ -142,6 +192,7 @@
         backing.port.close();
         backing.disconnect();
         for (const track of output.stream.getTracks()) track.stop();
+        for (const name of locked) $(name).disabled = false;
       },
     };
   }
@@ -149,17 +200,31 @@
   $('connect').addEventListener('click', connect);
   $('micSelect').addEventListener('change', () => { if (hasMic()) connect(); });
   for (const [active, other] of [['monitor', 'monitorEffects'], ['monitorEffects', 'monitor']]) {
-    $(active).addEventListener('change', () => {
+    $(active).addEventListener('change', async () => {
       if ($(active).checked) $(other).checked = false;
-      setMonitor?.(monitorMode());
+      monitor?.set(monitorMode());
+      if ($(active).checked && !hasMic() && !$('connect').disabled) {
+        $('monitorStatus').textContent = '마이크를 연결하고 있습니다.';
+        if (!await connect()) updateMonitoringStatus();
+        return;
+      }
+      if ($(active).checked && context) {
+        try { await context.resume(); await applyOutput(); }
+        catch {
+          $('monitorStatus').textContent = '헤드폰 출력을 열지 못했습니다. 출력 장치를 다시 선택해 주세요.';
+          return;
+        }
+      }
+      updateMonitoringStatus();
     });
   }
   $('outputSelect').addEventListener('change', async () => {
     buildGraph();
     try {
-      await context.setSinkId($('outputSelect').value || '');
+      await applyOutput();
+      updateMonitoringStatus();
     } catch {
-      $('permission').textContent = '마이크 출력 변경에 실패했습니다.';
+      $('monitorStatus').textContent = '헤드폰 출력을 열지 못했습니다. Scarlett Solo 또는 Windows 기본 출력을 선택해 주세요.';
     }
   });
 

@@ -11,6 +11,7 @@
   let playing = '';
   let phase = 'idle';
   let capture = null;
+  let backingEnded = false;
   let timer;
 
   async function value(request) {
@@ -188,10 +189,14 @@
     setPhase('starting');
     let mix;
     let started = false;
+    backingEnded = false;
     try {
       if (!audio.hasMic() && !await audio.connect()) throw new Error('마이크를 먼저 연결해 주세요.');
       stopPlayback();
-      mix = await audio.createRecordingMix();
+      const config = await value(api.start());
+      started = true;
+      mix = await audio.createRecordingMix(config);
+      if (backingEnded) throw new Error('반주 연결이 끊겼습니다. 녹음을 다시 시작해 주세요.');
       const recorder = new MediaRecorder(mix.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 160000 });
       const current = capture = { recorder, mix, writes: Promise.resolve(), note: '', failure: null };
       recorder.addEventListener('dataavailable', ({ data }) => {
@@ -208,8 +213,6 @@
         current.note = '녹음이 중단되어 녹음된 구간만 저장했습니다.';
         if (recorder.state === 'recording') stopRecording(current.note);
       }, { once: true });
-      await value(api.start());
-      started = true;
       recorder.start(1000);
       setPhase('recording');
       const start = performance.now();
@@ -219,7 +222,9 @@
         const pair = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0'));
         $('recordTime').value = pair.join(':');
       }, 200);
-      $('recordSummary').textContent = '유튜브 반주와 마이크를 녹음 중입니다.';
+      $('recordSummary').textContent = config.mode === 'output'
+        ? 'Windows 기본 출력과 마이크를 녹음 중입니다. 다른 앱 소리도 포함될 수 있습니다.'
+        : '유튜브 반주와 마이크를 녹음 중입니다.';
       status('녹음 중');
     } catch (error) {
       if (started) await api.finish(false);
@@ -236,6 +241,9 @@
     else if (phase === 'recording') stopRecording();
   });
   api.onBacking(data => capture?.mix.write(data));
-  api.onBackingEnded(() => stopRecording('반주 연결이 끊겨 녹음된 구간만 저장했습니다.'));
+  api.onBackingEnded(() => {
+    backingEnded = true;
+    stopRecording('반주 연결이 끊겨 녹음된 구간만 저장했습니다.');
+  });
   document.addEventListener('mic-lost', () => stopRecording('마이크 연결이 끊겨 녹음된 구간만 저장했습니다.'));
 })();
