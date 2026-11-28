@@ -4,10 +4,10 @@ from ctypes import wintypes
 import json
 import os
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Lock, Thread
 import time
 from urllib.parse import urlsplit
 
@@ -53,6 +53,8 @@ get_window_long = bind("GetWindowLongW", ctypes.c_long, wintypes.HWND, ctypes.c_
 set_window_long = bind("SetWindowLongW", ctypes.c_long, wintypes.HWND, ctypes.c_int, ctypes.c_long)
 set_parent = bind("SetParent", wintypes.HWND, wintypes.HWND, wintypes.HWND)
 get_window_rect = bind("GetWindowRect", wintypes.BOOL, wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+get_window_text = bind("GetWindowTextW", ctypes.c_int, wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+is_iconic = bind("IsIconic", wintypes.BOOL, wintypes.HWND)
 screen_to_client = bind("ScreenToClient", wintypes.BOOL, wintypes.HWND, ctypes.POINTER(wintypes.POINT))
 set_window_region = bind("SetWindowRgn", ctypes.c_int, wintypes.HWND, wintypes.HRGN, wintypes.BOOL)
 create_region = bind("CreateRectRgn", wintypes.HRGN, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, library=gdi32)
@@ -249,58 +251,134 @@ def start_hidden_chrome(chrome, profile, *args):
     )
 
 
+def monitor_chrome(parent, hwnd, commands, updates, remeasure, stopped):
+    # UI Automation can wait for messages from Chrome. Never make those calls
+    # on the thread that owns and pumps the native embedding window.
+    with automation.UIAutomationInitializerInThread():
+        address = None
+        previous = None
+        caption = None
+        next_caption = next_address = next_layout = 0
+        attempts = 0
+        while not stopped.is_set():
+            try:
+                command = commands.get(timeout=0.25)
+            except Empty:
+                command = None
+            if command is not None:
+                try:
+                    ok = invoke_navigation(hwnd, command["action"])
+                except (COMError, OSError, LookupError, ValueError):
+                    ok = False
+                emit("", id=command["id"], ok=ok)
+            if is_iconic(parent):
+                continue
+            now = time.monotonic()
+            if remeasure.is_set():
+                remeasure.clear()
+                attempts = 3
+                next_layout = 0
+            if attempts and now >= next_layout:
+                attempts -= 1
+                next_layout = now + 1
+                try:
+                    top = toolbar_height(hwnd)
+                    if top is not None:
+                        updates.put(top)
+                        attempts = 0
+                except (COMError, OSError, LookupError, ValueError):
+                    pass
+            if now < next_caption:
+                continue
+            next_caption = now + 1
+            title = ctypes.create_unicode_buffer(512)
+            get_window_text(hwnd, title, len(title))
+            if title.value == caption and now < next_address:
+                continue
+            caption = title.value
+            next_address = now + 8
+            try:
+                if address is None:
+                    address = address_field(hwnd)
+                if address is not None:
+                    previous = report_page(address, previous)
+            except (COMError, OSError, LookupError, ValueError):
+                address = None
+
+
 def run_window(parent, clip, hwnd, process, rect, chrome_top, chrome, profile):
     commands = Queue()
+    navigation = Queue(maxsize=4)
+    measured = Queue()
+    remeasure = Event()
+    stopped = Event()
+    resize_lock = Lock()
+    pending_resize = None
 
     def read_commands():
+        nonlocal pending_resize
         try:
             for line in sys.stdin:
-                commands.put(json.loads(line))
+                command = json.loads(line)
+                if command["action"] == "resize":
+                    with resize_lock:
+                        pending_resize = command
+                else:
+                    commands.put(command)
         finally:
             commands.put({"action": "quit"})
 
     Thread(target=read_commands, daemon=True).start()
+    remeasure.set()
+    Thread(target=monitor_chrome, args=(parent, hwnd, navigation, measured, remeasure, stopped), daemon=True).start()
     message = wintypes.MSG()
-    next_check = 0
-    previous = None
+    next_layout = 0
     mouse_down = False
     pending = {}
-    while process.poll() is None:
-        while peek_message(ctypes.byref(message), None, 0, 0, PM_REMOVE):
-            translate_message(ctypes.byref(message))
-            dispatch_message(ctypes.byref(message))
-        mouse_down = focus_on_click(parent, hwnd, mouse_down)
-        for command_id, (launch, deadline) in list(pending.items()):
-            result = launch.poll()
-            if result is None and time.monotonic() < deadline:
-                continue
-            if result is None:
-                launch.terminate()
-            emit("", id=command_id, ok=result == 0)
-            del pending[command_id]
-        if time.monotonic() >= next_check:
-            next_check = time.monotonic() + 1.5
-            try:
-                address = address_field(hwnd)
-                if address is not None:
-                    previous = report_page(address, previous)
-                measured_top = toolbar_height(hwnd)
-                if measured_top is not None and measured_top != chrome_top:
-                    chrome_top = measured_top
+    try:
+        while process.poll() is None:
+            while peek_message(ctypes.byref(message), None, 0, 0, PM_REMOVE):
+                translate_message(ctypes.byref(message))
+                dispatch_message(ctypes.byref(message))
+            mouse_down = focus_on_click(parent, hwnd, mouse_down)
+            for command_id, (launch, deadline) in list(pending.items()):
+                result = launch.poll()
+                if result is None and time.monotonic() < deadline:
+                    continue
+                if result is None:
+                    launch.terminate()
+                emit("", id=command_id, ok=result == 0)
+                del pending[command_id]
+            if time.monotonic() >= next_layout:
+                with resize_lock:
+                    updated = pending_resize
+                    pending_resize = None
+                top = chrome_top
+                while True:
+                    try:
+                        top = measured.get_nowait()
+                    except Empty:
+                        break
+                resized = False
+                if updated is not None:
+                    if updated["scale"] != rect["scale"]:
+                        top = round(chrome_top * updated["scale"] / rect["scale"])
+                        remeasure.set()
+                    keys = ("x", "y", "width", "height", "scale")
+                    resized = any(updated[key] != rect[key] for key in keys)
+                    rect = updated
+                if resized or top != chrome_top:
+                    chrome_top = top
                     layout(parent, clip, hwnd, rect, chrome_top)
-            except (COMError, OSError, LookupError, ValueError):
-                pass
-        try:
-            command = commands.get(timeout=0.01)
-        except Empty:
-            continue
-        if command["action"] == "quit":
-            return
-        if command["action"] == "resize":
-            chrome_top = round(chrome_top * command["scale"] / rect["scale"])
-            rect = command
-            layout(parent, clip, hwnd, rect, chrome_top)
-        elif "id" in command:
+                next_layout = time.monotonic() + 0.035
+            try:
+                command = commands.get(timeout=0.01)
+            except Empty:
+                continue
+            if command["action"] == "quit":
+                return
+            if "id" not in command:
+                continue
             try:
                 if command["action"] == "navigate":
                     # Chrome's existing profile process handles this URL in its
@@ -308,12 +386,13 @@ def run_window(parent, clip, hwnd, process, rect, chrome_top, chrome, profile):
                     launch = start_hidden_chrome(chrome, profile, "--same-tab", command["url"])
                     pending[command["id"]] = (launch, time.monotonic() + 3)
                     continue
-                ok = invoke_navigation(hwnd, command["action"])
-            except (COMError, OSError, LookupError, ValueError) as error:
+                navigation.put_nowait(command)
+            except (OSError, Full) as error:
                 if os.environ.get("WOORI_CHROME_DIAGNOSTICS"):
                     print(error, file=sys.stderr, flush=True)
-                ok = False
-            emit("", id=command["id"], ok=ok)
+                emit("", id=command["id"], ok=False)
+    finally:
+        stopped.set()
 
 
 def main():

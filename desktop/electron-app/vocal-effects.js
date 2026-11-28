@@ -135,20 +135,29 @@
     };
   }
 
-  function connectRecordingMix(context, backing, vocal, target) {
+  function connectRecordingMix(context, backing, vocal, target, timingMs = 0) {
     const backingGain = context.createGain();
     backingGain.gain.value = 0.62;
-    backing.connect(backingGain).connect(target);
+    const offset = Math.max(-500, Math.min(500, Number(timingMs) || 0)) / 1000;
+    const backingDelay = vocal && offset > 0 ? context.createDelay(0.5) : null;
+    backing.connect(backingGain);
+    if (backingDelay) {
+      backingDelay.delayTime.value = offset;
+      backingGain.connect(backingDelay).connect(target);
+    } else backingGain.connect(target);
     if (!vocal) return () => backingGain.disconnect();
-    const vocalDelay = context.createDelay(0.3);
-    vocalDelay.delayTime.value = 0.06;
     const vocalGain = context.createGain();
     vocalGain.gain.value = 0.82;
     const vocalPeak = softPeak(context, 0.37);
-    vocal.connect(vocalDelay).connect(vocalGain).connect(vocalPeak).connect(target);
+    const vocalDelay = offset < 0 ? context.createDelay(0.5) : null;
+    if (vocalDelay) {
+      vocalDelay.delayTime.value = -offset;
+      vocal.connect(vocalDelay).connect(vocalGain);
+    } else vocal.connect(vocalGain);
+    vocalGain.connect(vocalPeak).connect(target);
     return () => {
-      vocal.disconnect(vocalDelay);
-      for (const node of [backingGain, vocalDelay, vocalGain, vocalPeak]) node.disconnect();
+      vocal.disconnect(vocalDelay || vocalGain);
+      for (const node of [backingGain, backingDelay, vocalDelay, vocalGain, vocalPeak]) node?.disconnect();
     };
   }
 

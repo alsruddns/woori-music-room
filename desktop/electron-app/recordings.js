@@ -5,9 +5,28 @@ const { randomUUID } = require('node:crypto');
 const { createInterface } = require('node:readline');
 const { createReadStream } = require('node:fs');
 const { app, ipcMain, dialog, shell } = require('electron');
+const { createPcmBuffer } = require('./pcm-buffer');
 
-const recordingExtension = '.webm';
-const audioType = 'audio/webm';
+const audioTypes = { '.webm': 'audio/webm', '.wav': 'audio/wav' };
+const wavBytesPerFrame = 6;
+const maxWavData = 0xffffffff - 36;
+
+function wavHeader(sampleRate, dataBytes = 0) {
+  const bytes = Buffer.alloc(44);
+  bytes.write('RIFF', 0);
+  bytes.writeUInt32LE(dataBytes + 36, 4);
+  bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16);
+  bytes.writeUInt16LE(1, 20); // PCM
+  bytes.writeUInt16LE(2, 22);
+  bytes.writeUInt32LE(sampleRate, 24);
+  bytes.writeUInt32LE(sampleRate * wavBytesPerFrame, 28);
+  bytes.writeUInt16LE(wavBytesPerFrame, 32);
+  bytes.writeUInt16LE(24, 34);
+  bytes.write('data', 36);
+  bytes.writeUInt32LE(dataBytes, 40);
+  return bytes;
+}
 
 function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
   const playbackKey = randomUUID();
@@ -16,7 +35,7 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
   function allowedName(name) {
     return typeof name === 'string' && path.basename(name) === name
       && !/[<>:"/\\|?*\x00-\x1f]/.test(name)
-      && path.extname(name).toLowerCase() === recordingExtension;
+      && Object.hasOwn(audioTypes, path.extname(name).toLowerCase());
   }
 
   async function recordingPath(name) {
@@ -31,13 +50,16 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
     const folder = getFolder();
     try {
       const entries = await fs.readdir(folder, { withFileTypes: true });
-      const files = await Promise.all(entries
-        .filter(entry => entry.isFile() && allowedName(entry.name))
-        .map(async ({ name }) => {
+      const names = entries.filter(entry => entry.isFile() && allowedName(entry.name));
+      const files = [];
+      for (let offset = 0; offset < names.length; offset += 12) {
+        const batch = await Promise.all(names.slice(offset, offset + 12).map(async ({ name }) => {
           const info = await fs.stat(path.join(folder, name)).catch(() => null);
           return info && { name, size: info.size, modifiedAt: info.mtime.toISOString() };
         }));
-      return { folder, files: files.filter(Boolean).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)) };
+        files.push(...batch.filter(Boolean));
+      }
+      return { folder, files: files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)) };
     } catch (error) {
       if (error.code === 'ENOENT') return { folder, files: [] };
       throw error;
@@ -64,26 +86,44 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
     }
   }
 
+  function stopCapture(state) {
+    if (state.captureStopped) return;
+    state.captureStopped = true;
+    state.pcm = null;
+    const child = state.child;
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    if (!child.stdin.destroyed) child.stdin.end();
+    const cutoff = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }, 1500);
+    cutoff.unref();
+    child.once('close', () => clearTimeout(cutoff));
+  }
+
   async function finish(state, save) {
     if (state.finish) return state.finish;
+    stopCapture(state);
     state.finish = (async () => {
-      if (state.child && !state.child.stdin.destroyed) state.child.stdin.end();
       let preserve = false;
       try {
         const writeError = await state.writes.then(() => null, error => error);
-        await state.file.close();
         if (!save || !state.bytes) return null;
+        const header = wavHeader(state.sampleRate, state.bytes);
+        preserve = true;
+        await state.file.write(header, 0, header.length, 0);
+        await state.file.close();
         const stamp = new Date();
         const local = new Date(stamp.getTime() - stamp.getTimezoneOffset() * 60000);
         const date = local.toISOString().slice(0, 23).replace('T', ' ').replace(/[:.]/g, '-');
-        const name = `노래방 ${date}${recordingExtension}`;
+        const name = `노래방 ${date}.wav`;
         try {
           await fs.rename(state.temp, path.join(state.folder, name));
         } catch {
           preserve = true;
           throw new Error(`파일 이름을 확정하지 못했습니다. 녹음 데이터는 다음 위치에 남아 있습니다. ${state.temp}`);
         }
-        return { name, partial: Boolean(writeError) };
+        preserve = false;
+        return { name, folder: state.folder, size: state.bytes + header.length, modifiedAt: stamp.toISOString(), partial: Boolean(writeError) };
       } finally {
         await state.file.close().catch(() => {});
         if (!preserve) await fs.unlink(state.temp).catch(() => {});
@@ -105,12 +145,13 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
   });
   authorize('rename', async (name, title) => {
     if (typeof title !== 'string') throw new Error('새 이름을 입력해 주세요.');
-    const stem = title.trim().replace(/\.webm$/i, '').trim();
+    if (!allowedName(name)) throw new Error('녹음 파일 이름을 확인해 주세요.');
+    const stem = title.trim().replace(/\.(?:webm|wav)$/i, '').trim();
     if (!stem || stem.length > 120 || /[. ]$/.test(stem)
       || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem)) {
       throw new Error('다른 파일 이름을 입력해 주세요.');
     }
-    const next = stem + recordingExtension;
+    const next = stem + path.extname(name);
     if (!allowedName(next)) throw new Error('파일 이름에 사용할 수 없는 문자가 있습니다.');
     const { file } = await recordingPath(name);
     const destination = path.join(path.dirname(file), next);
@@ -138,17 +179,22 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
     return `/recording/${playbackKey}/${encodeURIComponent(name)}`;
   });
 
-  authorize('start', async () => {
+  authorize('start', async sampleRate => {
     if (active) throw new Error('이미 녹음이 진행 중입니다.');
+    if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 384000) {
+      throw new Error('녹음 장치의 샘플레이트를 확인해 주세요.');
+    }
     const pid = getBrowserPid();
     if (!pid) throw new Error('가운데 유튜브가 열린 뒤 녹음을 시작해 주세요.');
     const mode = Number(process.getSystemVersion().split('.')[2]) >= 20348 ? 'process' : 'output';
     const folder = getFolder();
-    const temp = path.join(folder, `.recording-${randomUUID()}.part`);
-    const state = active = { folder, temp, writes: Promise.resolve(), bytes: 0, ready: false };
+    const session = randomUUID();
+    const temp = path.join(folder, `.recording-${session}.part`);
+    const state = active = { session, folder, temp, sampleRate, writes: Promise.resolve(), bytes: 0, ready: false };
     try {
       await fs.mkdir(folder, { recursive: true });
       state.file = await fs.open(temp, 'wx');
+      await state.file.writeFile(wavHeader(sampleRate));
       const filename = path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, 'build'), 'BackingCapture.exe');
       const child = state.child = spawn(filename, [mode === 'process' ? String(pid) : 'output'], {
         windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
@@ -156,13 +202,13 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
       child.stdin.on('error', () => {});
       let carry = Buffer.alloc(0);
       child.stdout.on('data', bytes => {
-        if (state.finish || !state.ready) return;
+        if (!state.pcm) return;
         const buffer = carry.length ? Buffer.concat([carry, bytes]) : bytes;
         const wholeFrames = buffer.length - buffer.length % 4;
         carry = buffer.subarray(wholeFrames);
-        if (wholeFrames) notify('backing', Uint8Array.from(buffer.subarray(0, wholeFrames)));
+        if (wholeFrames) state.pcm.push(buffer.subarray(0, wholeFrames));
       });
-      const sampleRate = await new Promise((resolve, reject) => {
+      const captureRate = await new Promise((resolve, reject) => {
         const fail = error => {
           clearTimeout(timeout);
           reject(error);
@@ -170,10 +216,12 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
         const timeout = setTimeout(() => fail(new Error('반주 연결 시간이 초과됐습니다.')), 6000);
         createInterface({ input: child.stderr }).on('line', line => {
           const ready = /^READY (\d+)$/.exec(line);
-          if (ready && Number(ready[1]) >= 8000 && Number(ready[1]) <= 384000) {
+          if (!state.captureStopped && ready && Number(ready[1]) >= 8000 && Number(ready[1]) <= 384000) {
             clearTimeout(timeout);
             state.ready = true;
-            resolve(Number(ready[1]));
+            const rate = Number(ready[1]);
+            state.pcm = createPcmBuffer(rate);
+            resolve(rate);
           } else {
             console.error('[BackingCapture]', line);
           }
@@ -183,10 +231,10 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
           if (!state.ready) fail(new Error(mode === 'process'
             ? 'Windows에서 유튜브 반주를 가져오지 못했습니다.'
             : 'Windows 기본 출력의 소리를 가져오지 못했습니다. 활성 출력 장치를 확인해 주세요.'));
-          else if (!state.finish) notify('backing-ended', null);
+          else if (!state.captureStopped) notify('backing-ended', null);
         });
       });
-      return { mode, sampleRate };
+      return { mode, sampleRate: captureRate, session };
     } catch (error) {
       if (state.file) await finish(state, false);
       else if (active === state) active = null;
@@ -194,14 +242,20 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
     }
   });
 
+  authorize('read', session => active && active.session === session ? active.pcm?.pull() ?? null : null);
+  authorize('stop-capture', session => {
+    if (active && active.session === session) stopCapture(active);
+  });
+
   authorize('write', async chunk => {
     const state = active;
     if (!state?.ready || state.finish) throw new Error('진행 중인 녹음이 없습니다.');
-    if (!(chunk instanceof ArrayBuffer) || !chunk.byteLength || chunk.byteLength > 8 * 1024 * 1024) {
+    if (!(chunk instanceof ArrayBuffer) || !chunk.byteLength || chunk.byteLength % wavBytesPerFrame || chunk.byteLength > 8 * 1024 * 1024) {
       throw new Error('녹음 데이터가 올바르지 않습니다.');
     }
     const bytes = Buffer.from(chunk);
     state.writes = state.writes.then(async () => {
+      if (state.bytes + bytes.length > maxWavData) throw new Error('WAV 파일의 최대 크기에 도달했습니다.');
       await state.file.writeFile(bytes);
       state.bytes += bytes.length;
     });
@@ -210,7 +264,7 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
 
   authorize('finish', async save => {
     const result = active ? await finish(active, save === true) : null;
-    return { ...result, library: await list() };
+    return result || {};
   });
 
   async function serve(req, res) {
@@ -223,7 +277,7 @@ function installRecordings({ getWindow, getBrowserPid, getFolder, setFolder }) {
     try {
       const { file, info } = await recordingPath(decodeURIComponent(req.url.slice(prefix.length)));
       const range = req.headers.range;
-      const headers = { 'Content-Type': audioType, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+      const headers = { 'Content-Type': audioTypes[path.extname(file).toLowerCase()], 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
       let start = 0;
       let end = info.size - 1;
       if (range) {

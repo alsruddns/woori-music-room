@@ -13,6 +13,10 @@
   let capture = null;
   let backingEnded = false;
   let timer;
+  let listRevision = 0;
+  const pageSize = 64;
+  let visibleRows = pageSize;
+  const maxPendingBytes = 8 * 1024 * 1024;
 
   async function value(request) {
     const result = await request;
@@ -34,21 +38,24 @@
     playing = '';
   }
 
-  function showList(next) {
+  function showList(next, reset = true) {
+    listRevision++;
     library = next;
+    if (reset) visibleRows = pageSize;
     if (!library.files.some(file => file.name === selected)) selected = '';
     $('recordingFolder').textContent = library.folder;
     $('recordingFolder').title = library.folder;
     $('recordEmpty').classList.toggle('hidden', library.files.length > 0);
     $('renameRecording').disabled = !selected;
     $('trashRecording').disabled = !selected;
-    $('recordingList').replaceChildren(...library.files.map(file => {
+    $('moreRecordings').classList.toggle('hidden', visibleRows >= library.files.length);
+    $('recordingList').replaceChildren(...library.files.slice(0, visibleRows).map(file => {
       const item = document.createElement('li');
       const play = document.createElement('button');
       play.type = 'button';
       play.className = 'recording-item';
       play.classList.toggle('active', file.name === selected);
-      play.textContent = file.name.replace(/\.webm$/i, '');
+      play.textContent = file.name.replace(/\.(?:webm|wav)$/i, '');
       play.title = file.name;
       const time = document.createElement('small');
       time.textContent = formatter.format(new Date(file.modifiedAt));
@@ -58,6 +65,17 @@
       return item;
     }));
   }
+
+  async function refreshList() {
+    const revision = listRevision;
+    const next = await value(api.list());
+    if (revision === listRevision) showList(next, false);
+  }
+
+  $('moreRecordings').addEventListener('click', () => {
+    visibleRows += pageSize;
+    showList(library, false);
+  });
 
   async function playRecording(name) {
     try {
@@ -90,7 +108,7 @@
 
   $('recordingTab').addEventListener('click', async () => {
     switchTab(true);
-    try { showList(await value(api.list())); } catch (error) { status(error.message, true); }
+    try { await refreshList(); } catch (error) { status(error.message, true); }
   });
   $('linkTab').addEventListener('click', () => switchTab(false));
   $('fileTab').addEventListener('click', () => switchTab(false));
@@ -112,7 +130,7 @@
   $('renameRecording').addEventListener('click', () => {
     if (!selected) return;
     $('recordNameForm').classList.remove('hidden');
-    $('recordName').value = selected.replace(/\.webm$/i, '');
+    $('recordName').value = selected.replace(/\.(?:webm|wav)$/i, '');
     $('recordName').select();
   });
   $('cancelRecordName').addEventListener('click', () => $('recordNameForm').classList.add('hidden'));
@@ -149,6 +167,7 @@
     phase = next;
     button.disabled = next === 'starting' || next === 'stopping';
     $('chooseRecordingFolder').disabled = next !== 'idle';
+    $('recordTiming').disabled = next !== 'idle';
     button.classList.toggle('recording', next === 'recording');
     button.textContent = {
       idle: '● 녹음 시작', starting: '녹음 준비 중', recording: '■ 녹음 종료 및 저장', stopping: '저장 중',
@@ -160,17 +179,23 @@
     setPhase('stopping');
     capture.note = reason;
     clearInterval(timer);
-    capture.recorder.stop();
+    capture.stopMix();
   }
 
   async function saveRecording(current) {
+    clearInterval(timer);
+    setPhase('stopping');
+    current.mix.close();
+    let saved = false;
     try {
       await current.writes;
       const completed = await value(api.finish(true));
       if (!completed.name) throw current.failure || new Error('저장할 녹음 데이터가 없습니다.');
       selected = completed.name;
-      showList(completed.library);
+      const known = library.folder === completed.folder ? library.files : [];
+      showList({ folder: completed.folder, files: [completed, ...known.filter(file => file.name !== completed.name)] });
       switchTab(true);
+      saved = true;
       const note = current.note || (completed.partial ? '저장 오류 전에 기록된 구간을 저장했습니다.' : '');
       $('recordSummary').textContent = note || '녹음을 저장했습니다.';
       status(`저장 완료 · ${completed.name}`, Boolean(note));
@@ -179,9 +204,9 @@
       $('recordSummary').textContent = error.message;
       status(error.message, true);
     } finally {
-      current.mix.close();
       capture = null;
       setPhase('idle');
+      if (saved) void refreshList().catch(console.error);
     }
   }
 
@@ -193,27 +218,34 @@
     try {
       if (!audio.hasMic() && !await audio.connect()) throw new Error('마이크를 먼저 연결해 주세요.');
       stopPlayback();
-      const config = await value(api.start());
+      const config = await value(api.start(audio.recordingRate()));
       started = true;
-      mix = await audio.createRecordingMix(config);
+      const timing = Number($('recordTiming').value);
+      mix = await audio.createRecordingMix(config, timing);
       if (backingEnded) throw new Error('반주 연결이 끊겼습니다. 녹음을 다시 시작해 주세요.');
-      const recorder = new MediaRecorder(mix.stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 160000 });
-      const current = capture = { recorder, mix, writes: Promise.resolve(), note: '', failure: null };
-      recorder.addEventListener('dataavailable', ({ data }) => {
-        if (!data.size || current.failure) return;
+      const current = capture = { mix, writes: Promise.resolve(), pendingBytes: 0, note: '', failure: null };
+      current.stopMix = mix.start(data => {
+        if (!data.byteLength || current.failure) return;
+        if (current.pendingBytes + data.byteLength > maxPendingBytes) {
+          current.failure = new Error('저장 장치 응답이 느려 녹음이 중단됐습니다.');
+          stopRecording('저장 장치 응답이 느려 기록된 구간만 저장했습니다.');
+          return;
+        }
+        const bytes = data.byteLength;
+        current.pendingBytes += bytes;
         current.writes = current.writes.then(async () => {
-          await value(api.write(await data.arrayBuffer()));
+          await value(api.write(data.buffer));
         }).catch(error => {
           current.failure = error;
-          stopRecording();
+          stopRecording('저장 오류 전에 기록된 구간만 저장했습니다.');
+        }).finally(() => {
+          current.pendingBytes -= bytes;
+          mix.acknowledge();
         });
+      }, note => {
+        if (note) current.note = note;
+        void saveRecording(current);
       });
-      recorder.addEventListener('stop', () => saveRecording(current), { once: true });
-      recorder.addEventListener('error', () => {
-        current.note = '녹음이 중단되어 녹음된 구간만 저장했습니다.';
-        if (recorder.state === 'recording') stopRecording(current.note);
-      }, { once: true });
-      recorder.start(1000);
       setPhase('recording');
       const start = performance.now();
       $('recordTime').value = '00:00';
@@ -222,9 +254,11 @@
         const pair = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0'));
         $('recordTime').value = pair.join(':');
       }, 200);
-      $('recordSummary').textContent = config.mode === 'output'
+      $('recordSummary').textContent = config.mode === 'output' && timing && !mix.timingAvailable
+        ? 'WAV 녹음 중입니다. 전체 모니터링으로 합쳐진 소리는 타이밍 보정이 적용되지 않습니다.'
+        : config.mode === 'output'
         ? 'Windows 기본 출력과 마이크를 녹음 중입니다. 다른 앱 소리도 포함될 수 있습니다.'
-        : '유튜브 반주와 마이크를 녹음 중입니다.';
+        : '유튜브 반주와 마이크를 24비트 WAV로 녹음 중입니다.';
       status('녹음 중');
     } catch (error) {
       if (started) await api.finish(false);
@@ -240,7 +274,10 @@
     if (phase === 'idle') startRecording();
     else if (phase === 'recording') stopRecording();
   });
-  api.onBacking(data => capture?.mix.write(data));
+  $('recordTiming').addEventListener('input', event => {
+    const offset = Number(event.target.value);
+    $('recordTimingValue').value = offset === 0 ? '0 ms' : `${offset > 0 ? '앞으로' : '뒤로'} ${Math.abs(offset)} ms`;
+  });
   api.onBackingEnded(() => {
     backingEnded = true;
     stopRecording('반주 연결이 끊겨 녹음된 구간만 저장했습니다.');

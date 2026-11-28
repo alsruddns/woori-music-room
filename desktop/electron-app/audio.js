@@ -11,7 +11,7 @@
 
   function buildGraph() {
     if (context) return;
-    context = new AudioContext({ latencyHint: 'interactive' });
+    context = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
     vocal = createGraph(context);
     monitor = connectMonitoring(context, vocal, context.destination);
     for (const name of controls) vocal.set(name, $(name).value, false);
@@ -160,7 +160,7 @@
     return Boolean(active?.label && system?.label.replace(/^.*?\s[-–—]\s/, '') === active.label);
   }
 
-  async function createRecordingMix(config) {
+  async function createRecordingMix(config, timingMs) {
     if (!hasMic()) throw new Error('마이크를 먼저 연결해 주세요.');
     await context.resume();
     try {
@@ -174,24 +174,78 @@
       numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
       processorOptions: { sampleRate: config.sampleRate },
     });
-    const output = context.createMediaStreamDestination();
+    const writer = new AudioWorkletNode(context, 'wav-recorder', {
+      channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1],
+    });
     const compatibility = config.mode === 'output';
     const sameOutput = compatibility && await monitorUsesDefaultOutput();
     const voice = recordingVoice(vocal, config.mode, monitorMode(), sameOutput);
-    const disconnect = connectRecordingMix(context, backing, voice, output);
+    const disconnect = connectRecordingMix(context, backing, voice, writer, timingMs);
+    writer.connect(context.destination); // The writer emits silence on this connection.
     // The Windows 10 recording may already include the monitored signal.
     // Keep its routing stable until the user stops recording.
     const locked = compatibility ? ['monitor', 'monitorEffects', 'outputSelect'] : [];
     for (const name of locked) $(name).disabled = true;
 
-    return {
-      stream: output.stream,
-      write: bytes => backing.port.postMessage(bytes, [bytes.buffer]),
-      close() {
-        disconnect();
+    const capture = window.woori.recordings;
+    let closed = false;
+    let stopTimer;
+    let endTimer;
+    backing.port.onmessage = async ({ data }) => {
+      if (data === 'stopped') {
+        clearTimeout(stopTimer);
         backing.port.close();
+        return;
+      }
+      if (data !== 'pull' || closed) return;
+      let bytes = null;
+      try {
+        const response = await capture.read(config.session);
+        if (response.ok && response.value instanceof Uint8Array) bytes = response.value;
+      } catch {}
+      if (closed) return;
+      if (bytes) backing.port.postMessage(bytes, [bytes.buffer]);
+      else backing.port.postMessage(null);
+    };
+
+    return {
+      timingAvailable: Boolean(voice),
+      start(onChunk, onStopped) {
+        let ended = false;
+        const finish = note => {
+          if (closed || ended) return;
+          ended = true;
+          clearTimeout(endTimer);
+          onStopped(note);
+        };
+        writer.port.onmessage = ({ data }) => {
+          if (data === 'stopped') finish('');
+          else if (data === 'overrun') finish('저장 장치 응답이 느려 녹음한 구간만 저장했습니다.');
+          else if (!closed && !ended && data instanceof Uint8Array) onChunk(data);
+        };
+        writer.addEventListener('processorerror', () => finish('오디오 처리 오류 전에 녹음한 구간만 저장했습니다.'), { once: true });
+        writer.port.postMessage('start');
+        return () => {
+          if (closed || ended || endTimer) return;
+          writer.port.postMessage('stop');
+          endTimer = setTimeout(() => finish('오디오 응답이 끊겨 녹음한 구간만 저장했습니다.'), 2500);
+        };
+      },
+      acknowledge() {
+        if (!closed) writer.port.postMessage('ack');
+      },
+      close() {
+        if (closed) return;
+        closed = true;
+        clearTimeout(endTimer);
+        void capture.stopCapture(config.session).catch(() => {});
+        backing.port.postMessage('stop');
+        stopTimer = setTimeout(() => backing.port.close(), 1000);
+        disconnect();
         backing.disconnect();
-        for (const track of output.stream.getTracks()) track.stop();
+        writer.port.postMessage('stop');
+        writer.port.close();
+        writer.disconnect();
         for (const name of locked) $(name).disabled = false;
       },
     };
@@ -237,5 +291,5 @@
   }
   navigator.mediaDevices.addEventListener('devicechange', () => refreshDevices().catch(() => {}));
   refreshDevices().catch(() => {});
-  window.karaokeAudio = { hasMic, connect, createRecordingMix };
+  window.karaokeAudio = { hasMic, connect, createRecordingMix, recordingRate: () => context?.sampleRate };
 })();
