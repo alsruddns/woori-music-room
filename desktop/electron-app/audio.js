@@ -175,13 +175,14 @@
       processorOptions: { sampleRate: config.sampleRate },
     });
     const writer = new AudioWorkletNode(context, 'wav-recorder', {
-      channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1],
+      numberOfOutputs: 0, channelCount: 2, channelCountMode: 'explicit',
     });
     const compatibility = config.mode === 'output';
     const sameOutput = compatibility && await monitorUsesDefaultOutput();
     const voice = recordingVoice(vocal, config.mode, monitorMode(), sameOutput);
     const disconnect = connectRecordingMix(context, backing, voice, writer, timingMs);
-    writer.connect(context.destination); // The writer emits silence on this connection.
+    // A recording-only sink stays off the speakers. Chromium pulls it
+    // separately so silence at the headphones doesn't throttle recording.
     // The Windows 10 recording may already include the monitored signal.
     // Keep its routing stable until the user stops recording.
     const locked = compatibility ? ['monitor', 'monitorEffects', 'outputSelect'] : [];

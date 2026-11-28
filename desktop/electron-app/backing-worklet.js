@@ -109,12 +109,13 @@ class WavRecorder extends AudioWorkletProcessor {
     this.bytes[this.used++] = (signed >> 16) & 255;
   }
 
-  process([input], [output]) {
+  process([input]) {
     if (this.closed) return false;
     if (!this.recording) return true;
     const left = input?.[0];
     const right = input?.[1] || left;
-    for (let i = 0; i < output[0].length; i++) {
+    const frames = left?.length ?? 128;
+    for (let i = 0; i < frames; i++) {
       this.write(left?.[i] || 0);
       this.write(right?.[i] || 0);
       if (this.used === this.capacity && !this.flush()) {
