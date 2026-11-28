@@ -1,6 +1,38 @@
 (() => {
   const loopbackName = /loop[\s-]*back|루프[\s-]*백|stereo[\s-]*mix|스테레오\s*믹스|what\s+(?:u|you)\s+hear|wave\s*out\s*mix/i;
 
+  function makeAmbience(context) {
+    const rate = context.sampleRate;
+    const duration = 0.145;
+    const impulse = context.createBuffer(2, Math.round(duration * rate), rate);
+    const first = Math.round(0.007 * rate);
+    const warm = 1 - Math.exp(-2 * Math.PI * 4200 / rate);
+    const bass = 1 - Math.exp(-2 * Math.PI * 180 / rate);
+    for (let channel = 0; channel < impulse.numberOfChannels; channel++) {
+      const response = impulse.getChannelData(channel);
+      let seed = channel ? 0x31e709da : 0xb8f43c25;
+      let upper = 0;
+      let lower = 0;
+      let energy = 0;
+      // Many closely spaced reflections, with no distinct tap or feedback loop.
+      for (let frame = first; frame < response.length; frame++) {
+        const time = (frame - first) / rate;
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        upper += warm * (seed / 2147483648 - 1 - upper);
+        lower += bass * (upper - lower);
+        const onset = Math.min(1, time / 0.009);
+        const decay = Math.exp(-time / 0.027);
+        const end = Math.min(1, (response.length - frame - 1) / (rate * 0.022));
+        const value = (upper - lower) * onset * decay * end;
+        response[frame] = value;
+        energy += value * value;
+      }
+      const level = 1 / Math.sqrt(energy);
+      for (let frame = first; frame < response.length; frame++) response[frame] *= level;
+    }
+    return impulse;
+  }
+
   function makeHall(context) {
     const sampleRate = context.sampleRate;
     const length = Math.round(1.65 * sampleRate);
@@ -66,29 +98,29 @@
     const meter = context.createAnalyser();
     meter.fftSize = 512;
     const dry = context.createGain();
-    const delay = context.createDelay(0.5);
-    delay.delayTime.value = 0.285;
-    const echoDamping = context.createBiquadFilter();
-    echoDamping.type = 'lowpass';
-    echoDamping.frequency.value = 3600;
-    echoDamping.Q.value = 0.707;
-    const feedback = context.createGain();
+    const room = context.createConvolver();
+    room.normalize = false;
+    room.buffer = makeAmbience(context);
     const echo = context.createGain();
     const hall = context.createConvolver();
     hall.normalize = false;
-    hall.buffer = makeHall(context);
     const reverb = context.createGain();
     const effects = context.createGain();
     const output = context.createGain();
 
     input.connect(meter);
     meter.connect(dry).connect(output);
-    meter.connect(delay).connect(echoDamping);
-    echoDamping.connect(feedback).connect(delay);
-    echoDamping.connect(echo).connect(effects);
-    meter.connect(hall).connect(reverb).connect(effects);
+    room.connect(echo).connect(effects);
+    hall.connect(reverb).connect(effects);
     effects.connect(output);
+    let roomActive = false;
+    let hallActive = false;
 
+    function connectInput(node, active, enabled) {
+      if (enabled && !active) meter.connect(node);
+      if (!enabled && active) meter.disconnect(node);
+      return enabled;
+    }
     function change(param, value, smooth) {
       if (smooth) param.setTargetAtTime(value, context.currentTime, 0.02);
       else param.value = value;
@@ -99,14 +131,18 @@
       const amount = Math.min(limit, Math.max(0, Number.isFinite(value) ? value : 0)) / 100;
       if (name === 'gain') change(dry.gain, amount, smooth);
       if (name === 'echo') {
-        change(echo.gain, 0.40 * amount, smooth);
-        change(feedback.gain, 0.22 + 0.19 * amount, smooth);
+        roomActive = connectInput(room, roomActive, amount > 0);
+        change(echo.gain, 0.42 * amount, smooth);
       }
-      if (name === 'reverb') change(reverb.gain, 0.90 * amount, smooth);
+      if (name === 'reverb') {
+        if (amount > 0 && !hall.buffer) hall.buffer = makeHall(context);
+        hallActive = connectInput(hall, hallActive, amount > 0);
+        change(reverb.gain, 0.90 * amount, smooth);
+      }
     }
     set('gain', 100, false);
-    set('echo', 25, false);
-    set('reverb', 20, false);
+    set('echo', 5, false);
+    set('reverb', 0, false);
     return { input, meter, dry, output, effects, echo, set };
   }
 

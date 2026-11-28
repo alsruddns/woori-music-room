@@ -47,7 +47,7 @@
         <p class="label">유튜브 + 마이크 녹음</p>
         <div class="row"><button class="record-btn" id="recordButton" type="button">● 녹음 시작</button><output class="record-time" id="recordTime">00:00</output></div>
         <div class="record-summary" id="recordSummary" aria-live="polite">반주와 목소리를 48 kHz · 24비트 WAV로 저장합니다.</div>
-        <div class="control"><div class="control-head"><label for="recordTiming">녹음 목소리 타이밍</label><output id="recordTimingValue" for="recordTiming">0 ms</output></div><input id="recordTiming" type="range" min="-500" max="500" step="10" value="0"></div>
+        <div class="control"><div class="control-head"><label for="recordTiming">녹음 목소리 타이밍</label><output id="recordTimingValue" for="recordTiming">앞으로 180 ms</output></div><input id="recordTiming" type="range" min="-500" max="500" step="10" value="180"></div>
         <p class="hint">녹음에서 목소리가 늦으면 ‘앞으로’ 조절하세요. 헤드폰으로 듣는 소리는 그대로입니다.</p>
       </section>
       <section class="card"><p class="label">입력 마이크</p><div class="row"><select id="micSelect" aria-label="마이크 선택"><option value="">마이크 선택</option></select><button id="connect" class="primary">연결</button></div><div class="permission" id="permission">연결을 눌러 마이크 권한을 허용하세요.</div>
@@ -60,9 +60,9 @@
         <p class="hint">Direct Monitor를 켜고 노래할 땐 ‘에코·리버브만 헤드폰으로 듣기’를 선택하세요. 효과 신호가 움직이는데 들리지 않으면 앱에서 Scarlett Solo 출력을 직접 선택해 보세요.</p></section>
       <section class="card"><p class="label">보컬 조절</p>
         <div class="control"><div class="control-head"><label for="gain">마이크 음량</label><output id="gainValue" for="gain">100%</output></div><input id="gain" type="range" min="0" max="200" step="1" value="100"></div>
-        <div class="control"><div class="control-head"><label for="echo">에코</label><output id="echoValue" for="echo">25%</output></div><input id="echo" type="range" min="0" max="200" step="1" value="25"></div>
-        <div class="control"><div class="control-head"><label for="reverb">리버브</label><output id="reverbValue" for="reverb">20%</output></div><input id="reverb" type="range" min="0" max="100" step="1" value="20"></div>
-        <p class="hint">마이크 음량은 목소리 원음에만 적용됩니다. 에코와 리버브는 각각 조절합니다.</p>
+        <div class="control"><div class="control-head"><label for="echo">에코 <small class="muted">짧은 울림</small></label><output id="echoValue" for="echo">5%</output></div><input id="echo" type="range" min="0" max="200" step="1" value="5"></div>
+        <div class="control"><div class="control-head"><label for="reverb">리버브</label><output id="reverbValue" for="reverb">0%</output></div><input id="reverb" type="range" min="0" max="100" step="1" value="0"></div>
+        <p class="hint">에코는 목소리 가까이에 짧은 울림을 더하고, 리버브는 홀의 긴 잔향을 더합니다.</p>
         <div class="state"><span class="dot" id="dot"></span><span id="stateText">마이크 연결 대기</span></div>
       </section>
     </aside>
